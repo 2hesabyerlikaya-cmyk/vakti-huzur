@@ -112,8 +112,8 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
           onAdFailedToLoad: (ad, err) {
             ad.dispose();
             _bannerAd = null;
-            if (fallbackDene) {
-              // Gerçek ID no-fill veya onay sürecindeyse test ID ile gerçek reklam görüntüsünü sun
+            if (fallbackDene && kDebugMode) {
+              // Sadece geliştirme (debug) modunda test ID yedeğine düş; üretimde (kReleaseMode) asla test reklamı gösterme
               yukleBirim(fallbackAdUnitId, false);
             } else {
               if (mounted) setState(() => _yuklendi = false);
@@ -123,7 +123,7 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
       )..load();
     }
 
-    yukleBirim(realAdUnitId, true);
+    yukleBirim(realAdUnitId, kDebugMode);
   }
 
   @override
@@ -284,7 +284,8 @@ class InterstitialReklamYoneticisi {
             _yukleniyor = false;
           },
           onAdFailedToLoad: (error) {
-            if (fallbackDene) {
+            if (fallbackDene && kDebugMode) {
+              // Sadece debug modunda test ID yedeğini kullan; üretimde (kReleaseMode) devre dışı
               yukleInterstitial(fallbackAdUnitId, false);
             } else {
               _interstitialAd = null;
@@ -295,7 +296,7 @@ class InterstitialReklamYoneticisi {
       );
     }
 
-    yukleInterstitial(realAdUnitId, true);
+    yukleInterstitial(realAdUnitId, kDebugMode);
   }
 
   static void goster({VoidCallback? onKapatildi}) {

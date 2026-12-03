@@ -48,6 +48,14 @@ data class SiradakiVakitBilgisi(
 
 object VaktiBeraatWidgetHelper {
     const val ACTION_WIDGET_TICK = "com.berat.vaktiberaat.ACTION_WIDGET_TICK"
+    const val ACTION_WIDGET_PRAYER_TRANSITION = "com.berat.vaktiberaat.ACTION_WIDGET_PRAYER_TRANSITION"
+    const val ACTION_WIDGET_MIDNIGHT_REFRESH = "com.berat.vaktiberaat.ACTION_WIDGET_MIDNIGHT_REFRESH"
+    const val ACTION_WIDGET_HEARTBEAT = "com.berat.vaktiberaat.ACTION_WIDGET_HEARTBEAT"
+
+    private const val REQ_PRAYER_TRANSITION = 8001
+    private const val REQ_MIDNIGHT_REFRESH = 8002
+    private const val REQ_HEARTBEAT = 8003
+
     private val emojiler = listOf("✨", "☪️", "☪", "⏳", "📿", "🕌", "🔊")
 
     val ayetHavuzu = listOf(
@@ -277,7 +285,7 @@ object VaktiBeraatWidgetHelper {
     /**
      * Doğrudan hedef namaz vaktinin zaman damgasını (timestamp) baz alır ve
      * mevcut sistem saatinden (System.currentTimeMillis()) farkını hesaplar.
-     * Böylece cihaz uykudan uyandığında hiçbir kayma olmadan gerçek kalan süreyi verir.
+     * Vakit geçişleri ve gece yarısı (00:00) devri her zaman anlık sistem saatinden hesaplanır.
      */
     fun hesaplaSiradakiVakit(prefs: SharedPreferences): SiradakiVakitBilgisi {
         val dil = oku(prefs, "widget_dil", "TR").uppercase()
@@ -400,40 +408,87 @@ object VaktiBeraatWidgetHelper {
         return arrayOf(baslik, arapca, meal, kaynak)
     }
 
-    /**
-     * Her dakika başında ve hedef vakit geçişinde sistem saatinden (System.currentTimeMillis())
-     * yeniden hesaplama yapmak üzere AlarmManager zamanlayıcısı kurar.
-     */
-    fun zamanlayiciKur(context: Context, providerClass: Class<*>, hedefMs: Long, requestCode: Int) {
+    private fun kurWakeupAlarm(
+        context: Context,
+        actionName: String,
+        triggerAtMs: Long,
+        requestCode: Int,
+        exact: Boolean
+    ) {
         try {
-            val mgr = AppWidgetManager.getInstance(context)
-            val ids = mgr.getAppWidgetIds(ComponentName(context, providerClass))
-            if (ids.isEmpty()) return
-
-            val intent = Intent(context, providerClass).apply {
-                action = ACTION_WIDGET_TICK
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+            val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val intent = Intent(context, VaktiBeraatWidgetAlarmReceiver::class.java).apply {
+                action = actionName
             }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
             val pi = PendingIntent.getBroadcast(context, requestCode, intent, flags)
-            val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
-            val simdi = System.currentTimeMillis()
-            val sonrakiDakikaBasi = ((simdi / 60000L) + 1L) * 60000L + 500L
-            val tetikZamani = minOf(sonrakiDakikaBasi, hedefMs + 1000L)
-
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarm.setExact(AlarmManager.RTC, tetikZamani, pi)
-                } else {
-                    alarm.set(AlarmManager.RTC, tetikZamani, pi)
+            val guvenliTetikMs = maxOf(System.currentTimeMillis() + 5000L, triggerAtMs)
+            if (exact) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
+                    } else {
+                        alarm.setExact(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
+                    }
+                } catch (_: SecurityException) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
+                    } else {
+                        alarm.set(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
+                    }
                 }
-            } catch (_: SecurityException) {
-                alarm.set(AlarmManager.RTC, tetikZamani, pi)
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
+                } else {
+                    alarm.set(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
+                }
             }
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Doze/uyku modunda bile kesintisiz çalışan 3 katmanlı RTC_WAKEUP alarm senkronizasyonu:
+     * 1. Vakit bitiş anında (hedefEpochMs + 1 sn) tam vakit geçiş alarmı (exact + AllowWhileIdle)
+     * 2. Gece yarısı (00:00:03) gün/ayet/hadis yenileme alarmı (exact + AllowWhileIdle)
+     * 3. 15 dakikalık anti-drift kalp atışı (Chronometer tabanını sistem saatine yeniden sabitler)
+     */
+    fun zamanlayicilariPlanla(context: Context, hedefVakitMs: Long) {
+        kurWakeupAlarm(
+            context = context,
+            actionName = ACTION_WIDGET_PRAYER_TRANSITION,
+            triggerAtMs = hedefVakitMs + 1000L,
+            requestCode = REQ_PRAYER_TRANSITION,
+            exact = true
+        )
+        kurWakeupAlarm(
+            context = context,
+            actionName = ACTION_WIDGET_MIDNIGHT_REFRESH,
+            triggerAtMs = geceYarisiMs(),
+            requestCode = REQ_MIDNIGHT_REFRESH,
+            exact = true
+        )
+        kurWakeupAlarm(
+            context = context,
+            actionName = ACTION_WIDGET_HEARTBEAT,
+            triggerAtMs = System.currentTimeMillis() + 15L * 60L * 1000L,
+            requestCode = REQ_HEARTBEAT,
+            exact = false
+        )
+    }
+
+    // Ayet / Hadis widget provider'ları ile geriye dönük uyumluluk
+    fun zamanlayiciKur(context: Context, providerClass: Class<*>, hedefMs: Long, requestCode: Int) {
+        kurWakeupAlarm(
+            context = context,
+            actionName = ACTION_WIDGET_MIDNIGHT_REFRESH,
+            triggerAtMs = hedefMs,
+            requestCode = REQ_MIDNIGHT_REFRESH,
+            exact = true
+        )
     }
 
     fun tumSayacWidgetlariniSimdiYenile(context: Context) {
@@ -454,12 +509,40 @@ object VaktiBeraatWidgetHelper {
         }
     }
 
+    fun tumWidgetlariGuncelle(context: Context) {
+        try {
+            val mgr = AppWidgetManager.getInstance(context)
+            val prefs = HomeWidgetPlugin.getData(context)
+
+            tumSayacWidgetlariniSimdiYenile(context)
+
+            val ayetIds = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurAyetWidgetProvider::class.java))
+            if (ayetIds.isNotEmpty()) {
+                VaktiHuzurAyetWidgetProvider().onUpdate(context, mgr, ayetIds, prefs)
+            }
+
+            val hadisIds = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurHadisWidgetProvider::class.java))
+            if (hadisIds.isNotEmpty()) {
+                VaktiHuzurHadisWidgetProvider().onUpdate(context, mgr, hadisIds, prefs)
+            }
+
+            val birlesikIds = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurAyetHadisWidgetProvider::class.java))
+            if (birlesikIds.isNotEmpty()) {
+                VaktiHuzurAyetHadisWidgetProvider().onUpdate(context, mgr, birlesikIds, prefs)
+            }
+
+            val siradaki = hesaplaSiradakiVakit(prefs)
+            zamanlayicilariPlanla(context, siradaki.hedefEpochMs)
+        } catch (_: Exception) {
+        }
+    }
+
     fun geceYarisiMs(): Long {
         val cal = Calendar.getInstance().apply {
             add(Calendar.DAY_OF_YEAR, 1)
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 2)
+            set(Calendar.SECOND, 3)
             set(Calendar.MILLISECOND, 0)
         }
         return cal.timeInMillis

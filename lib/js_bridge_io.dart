@@ -216,7 +216,7 @@ void cihazTitretBridge(int sureMs) {
 }
 
 /// Bildirim sesi / Ezan sesi önizleme ve çalma:
-/// sesModu: 'ezan' (Tam Ezan Sesi), 'kisa' (Kısa Uyarı Sesi), 'sessiz' (Sessiz)
+/// sesModu: 'ezan' (Sadece 5 vakit için Ezan Sesi), 'kisa' (Standart Sistem Sesi), 'sessiz' (Sessiz)
 Future<void> bildirimSesiCalBridge(
   String baslik,
   String icerik, {
@@ -229,7 +229,7 @@ Future<void> bildirimSesiCalBridge(
     if (sesModu == 'ezan') {
       await _bildirimPlayer!.play(AssetSource('audio/adhan.mp3'));
     } else {
-      await _bildirimPlayer!.play(AssetSource('audio/adhan_short.wav'));
+      await SystemSound.play(SystemSoundType.alert);
     }
   } catch (_) {
     SystemSound.play(SystemSoundType.alert);

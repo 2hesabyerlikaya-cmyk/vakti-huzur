@@ -6,6 +6,11 @@ class KullaniciProfilServisi {
   static const String _isimKey = 'vakti_huzur_kullanici_rumuz_v1';
   static const String _premiumKey = 'vakti_huzur_kullanici_premium_v1';
 
+  /// Gerçek Google Play Billing / App Store StoreKit (in_app_purchase) entegrasyonu
+  /// bağlanana kadar Premium, Abonelik ve Destek Ol arayüzünü kapalı tutar.
+  /// İleride gerçek mağaza ödemesi eklendiğinde `true` yapılarak tek noktadan açılabilir.
+  static bool premiumVeDestekUiAktif = false;
+
   static String? rumuzGetir() {
     try {
       final val = web.window.localStorage.getItem(_isimKey);
@@ -21,6 +26,7 @@ class KullaniciProfilServisi {
   }
 
   static bool premiumAktifMi() {
+    if (!premiumVeDestekUiAktif) return false;
     try {
       return web.window.localStorage.getItem(_premiumKey) == 'true';
     } catch (_) {}
@@ -31,6 +37,10 @@ class KullaniciProfilServisi {
       ValueNotifier<bool>(premiumAktifMi());
 
   static void premiumAyarla(bool aktif) {
+    if (!premiumVeDestekUiAktif) {
+      premiumNotifier.value = false;
+      return;
+    }
     try {
       web.window.localStorage.setItem(_premiumKey, aktif ? 'true' : 'false');
     } catch (_) {}

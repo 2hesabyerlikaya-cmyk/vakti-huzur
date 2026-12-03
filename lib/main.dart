@@ -170,10 +170,11 @@ class _IslamiUygulamaAppState extends State<IslamiUygulamaApp> {
     BildirimAyarlariServisi.gunlukBildirimleriZamanla(dil: yeniDil);
     final sonVakit = NamazVeKonumServisi.hafizadakiSonVakitleriGetir();
     if (sonVakit != null) {
+      final canli = VaktiHuzurWidgetServisi.siradakiVakitVeKalanHesapla(sonVakit, yeniDil);
       VaktiHuzurWidgetServisi.widgetVerileriniSenkronizeEt(
         vakitModel: sonVakit,
-        siradakiVakitAdi: Ceviri.m(yeniDil, 'aksam'),
-        kalanSureMetni: '01s 00dk',
+        siradakiVakitAdi: canli.ad,
+        kalanSureMetni: canli.kalanMetin,
         dil: yeniDil,
       );
     }
@@ -1313,45 +1314,46 @@ class _SolUstAyarlarDrawer extends StatelessWidget {
                             _hafizSeciciSheetGoster(context, tema: tema, dil: seciliDil);
                           },
                         ),
-                        ListTile(
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                          leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFD4AF37)),
-                          title: Text(
-                            Ceviri.sec(
-                              seciliDil,
-                              tr: 'Reklamsız Paket & Destek Ol',
-                              en: 'Ad-Free Package & Support',
-                              de: 'Werbefreies Paket & Unterstützen',
-                              fr: 'Forfait Sans Publicité & Soutenir',
-                              ar: 'الباقة الخالية من الإعلانات ودعم التطبيق',
-                            ),
-                            style: TextStyle(
-                              color: tema.yaziRengi,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13.5,
-                            ),
-                          ),
-                          trailing: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFD4AF37).withValues(alpha: 0.18),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: const Color(0xFFD4AF37).withValues(alpha: 0.6)),
-                            ),
-                            child: const Text(
-                              'DESTEK',
+                        if (KullaniciProfilServisi.premiumVeDestekUiAktif)
+                          ListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                            leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFD4AF37)),
+                            title: Text(
+                              Ceviri.sec(
+                                seciliDil,
+                                tr: 'Reklamsız Paket & Destek Ol',
+                                en: 'Ad-Free Package & Support',
+                                de: 'Werbefreies Paket & Unterstützen',
+                                fr: 'Forfait Sans Publicité & Soutenir',
+                                ar: 'الباقة الخالية من الإعلانات ودعم التطبيق',
+                              ),
                               style: TextStyle(
-                                color: Color(0xFFD4AF37),
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
+                                color: tema.yaziRengi,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13.5,
                               ),
                             ),
+                            trailing: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFD4AF37).withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: const Color(0xFFD4AF37).withValues(alpha: 0.6)),
+                              ),
+                              child: const Text(
+                                'DESTEK',
+                                style: TextStyle(
+                                  color: Color(0xFFD4AF37),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            onTap: () {
+                              Navigator.pop(context);
+                              _premiumVeDestekSheetGoster(context, tema: tema, dil: seciliDil);
+                            },
                           ),
-                          onTap: () {
-                            Navigator.pop(context);
-                            _premiumVeDestekSheetGoster(context, tema: tema, dil: seciliDil);
-                          },
-                        ),
                         ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 6),
                           leading: Icon(Icons.calendar_month_rounded, color: tema.vurguAltin),
@@ -1498,6 +1500,7 @@ void _hafizSeciciSheetGoster(BuildContext context, {required IslamiTema tema, re
 }
 
 void _premiumVeDestekSheetGoster(BuildContext context, {required IslamiTema tema, required String dil}) {
+  if (!KullaniciProfilServisi.premiumVeDestekUiAktif) return;
   showModalBottomSheet(
     context: context,
     backgroundColor: Colors.transparent,
@@ -2679,10 +2682,14 @@ class AnaSayfaSekmesi extends StatefulWidget {
   State<AnaSayfaSekmesi> createState() => _AnaSayfaSekmesiState();
 }
 
-class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> {
-  late Timer _timer;
+class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingObserver {
+  Timer? _timer;
   DateTime _simdi = DateTime.now();
   bool _konumYukleniyor = false;
+  int _sonYuklenenGun = DateTime.now().day;
+  int _sonYuklenenAy = DateTime.now().month;
+  int _sonYuklenenYil = DateTime.now().year;
+  String? _sonAktifVakitKey;
 
   CanliNamazVakitleriModel _vakitModel = CanliNamazVakitleriModel(
     konumAdi: 'İstanbul / Fatih',
@@ -2707,16 +2714,56 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Çevrimdışı (internetsiz) açılış için önce cihaz hafızasındaki (localStorage) son vakitleri yükle
     final kayitliVakit = NamazVeKonumServisi.hafizadakiSonVakitleriGetir();
     if (kayitliVakit != null) {
       _vakitModel = kayitliVakit;
     }
     _sehirVakitleriniYukle(_vakitModel.konumAdi);
+    _sayaciBaslat();
+  }
 
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _simdi = DateTime.now());
-    });
+  void _sayaciBaslat() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _sayacTick());
+  }
+
+  void _sayacTick() {
+    if (!mounted) return;
+    final now = DateTime.now();
+
+    // 1. Gece yarısı (00:00) gün değişimi algılandığında yeni günün namaz vakitlerini otomatik çek
+    if (now.day != _sonYuklenenGun ||
+        now.month != _sonYuklenenAy ||
+        now.year != _sonYuklenenYil) {
+      _sonYuklenenGun = now.day;
+      _sonYuklenenAy = now.month;
+      _sonYuklenenYil = now.year;
+      _sehirVakitleriniYukle(_vakitModel.konumAdi);
+    }
+
+    // 2. Vakit bitimi / geçişi algılandığında ana ekran widget'larını anında yeni vakte senkronize et
+    final guncelSonraki = _sonrakiVaktiHesapla(refZaman: now);
+    final yeniKey = guncelSonraki['key'] as String;
+    if (_sonAktifVakitKey != null && _sonAktifVakitKey != yeniKey) {
+      _sonAktifVakitKey = yeniKey;
+      _widgetOtomatikSenkronizeEt();
+    } else {
+      _sonAktifVakitKey ??= yeniKey;
+    }
+
+    setState(() => _simdi = now);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Uygulama arka plandan / uyku modundan döndüğünde sayacı yeniden başlat ve sistem saatine eşitle
+      _sayaciBaslat();
+      _sayacTick();
+      _widgetOtomatikSenkronizeEt();
+    }
   }
 
   @override
@@ -2731,17 +2778,24 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> {
     setState(() => _konumYukleniyor = true);
     final yeniModel = await NamazVeKonumServisi.sehirAramasiIleVakitleriGetir(sehirSorgu);
     if (mounted) {
+      final now = DateTime.now();
       setState(() {
         _vakitModel = yeniModel;
+        _simdi = now;
+        _sonYuklenenGun = now.day;
+        _sonYuklenenAy = now.month;
+        _sonYuklenenYil = now.year;
         _konumYukleniyor = false;
       });
+      _sonAktifVakitKey = _sonrakiVaktiHesapla(refZaman: now)['key'] as String;
       _widgetOtomatikSenkronizeEt();
     }
   }
 
   void _widgetOtomatikSenkronizeEt() {
     try {
-      final sonraki = _sonrakiVaktiHesapla();
+      final now = DateTime.now();
+      final sonraki = _sonrakiVaktiHesapla(refZaman: now);
       final siradakiKey = sonraki['key'] as String;
       final kalanSure = sonraki['kalan'] as Duration;
       final saat = kalanSure.inHours.toString().padLeft(2, '0');
@@ -2802,7 +2856,8 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> {
 
   @override
   void dispose() {
-    _timer.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
     super.dispose();
   }
 
@@ -2832,23 +2887,25 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> {
     ];
   }
 
-  Map<String, dynamic> _sonrakiVaktiHesapla() {
+  Map<String, dynamic> _sonrakiVaktiHesapla({DateTime? refZaman}) {
+    final simdi = refZaman ?? _simdi;
     final vakitler = _canliVakitListesi;
     for (int i = 0; i < vakitler.length; i++) {
       final v = vakitler[i];
-      final z = DateTime(_simdi.year, _simdi.month, _simdi.day, v['saatInt'] as int, v['dakikaInt'] as int);
-      if (z.isAfter(_simdi)) {
-        return {'index': i, 'key': v['key'], 'saat': v['saat'], 'kalan': z.difference(_simdi)};
+      final z = DateTime(simdi.year, simdi.month, simdi.day, v['saatInt'] as int, v['dakikaInt'] as int);
+      if (z.isAfter(simdi)) {
+        return {'index': i, 'key': v['key'], 'saat': v['saat'], 'kalan': z.difference(simdi)};
       }
     }
-    final yarin = DateTime(_simdi.year, _simdi.month, _simdi.day + 1, vakitler[0]['saatInt'] as int, vakitler[0]['dakikaInt'] as int);
-    return {'index': 0, 'key': vakitler[0]['key'], 'saat': vakitler[0]['saat'], 'kalan': yarin.difference(_simdi)};
+    final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1, vakitler[0]['saatInt'] as int, vakitler[0]['dakikaInt'] as int);
+    return {'index': 0, 'key': vakitler[0]['key'], 'saat': vakitler[0]['saat'], 'kalan': yarin.difference(simdi)};
   }
 
   String _sureFormatla(Duration d) {
-    final s = d.inHours.toString().padLeft(2, '0');
-    final dk = (d.inMinutes % 60).toString().padLeft(2, '0');
-    final sn = (d.inSeconds % 60).toString().padLeft(2, '0');
+    final guvenli = d.isNegative ? Duration.zero : d;
+    final s = guvenli.inHours.toString().padLeft(2, '0');
+    final dk = (guvenli.inMinutes % 60).toString().padLeft(2, '0');
+    final sn = (guvenli.inSeconds % 60).toString().padLeft(2, '0');
     return '$s : $dk : $sn';
   }
 

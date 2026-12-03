@@ -146,6 +146,24 @@
                 android:resource="@xml/vakti_huzur_ayet_widget_info" />
         </receiver>
 
+        <!-- Merkezi Widget Alarm & Sistem Saati Senkronizasyon Alıcısı (Doze / Gece Yarısı / Vakit Geçişi) -->
+        <receiver
+            android:name=".VaktiBeraatWidgetAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_PRAYER_TRANSITION" />
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_MIDNIGHT_REFRESH" />
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_HEARTBEAT" />
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_TICK" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Gerçek Zamanlı Yerel Ezan & Namaz Bildirim Alıcıları (flutter_local_notifications) -->
         <receiver
             android:exported="false"

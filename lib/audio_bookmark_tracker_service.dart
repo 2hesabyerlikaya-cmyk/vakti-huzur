@@ -1354,10 +1354,21 @@ class BildirimAyarlariModel {
     'yatsi',
   ];
 
+  /// Yalnızca 5 vakit namazda (İmsak, Öğle, İkindi, Akşam, Yatsı) ezan sesi çalabilir.
+  static const Set<String> besVakitEzanAnahtarlari = {
+    'imsak',
+    'ogle',
+    'ikindi',
+    'aksam',
+    'yatsi',
+  };
+
+  static bool ezanDestekliVakitMi(String key) => besVakitEzanAnahtarlari.contains(key);
+
   final Map<String, bool> tamVaktinde;
   final Map<String, bool> vakitCikmadanOnce;
-  final Map<String, String> vakitSesModu; // 'ezan', 'kisa', 'sessiz'
-  final String genelSesModu; // 'ezan' (Tam Ezan Sesi), 'kisa' (Kısa Uyarı Sesi), 'sessiz' (Sessiz)
+  final Map<String, String> vakitSesModu; // 'ezan' (sadece 5 vakit), 'kisa' (standart sistem sesi), 'sessiz'
+  final String genelSesModu; // 'ezan' (5 Vakit Ezan Sesi), 'kisa' (Standart Sistem Sesi), 'sessiz' (Sessiz)
   final bool gununAyetiBildirimi;
 
   const BildirimAyarlariModel({
@@ -1401,7 +1412,14 @@ class BildirimAyarlariModel {
 
   bool vakitTamAktifMi(String key) => tamVaktinde[key] ?? true;
   bool vakitCikmadanAktifMi(String key) => vakitCikmadanOnce[key] ?? true;
-  String vakitSesModuGetir(String key) => vakitSesModu[key] ?? genelSesModu;
+  String vakitSesModuGetir(String key) {
+    final mod = vakitSesModu[key] ?? genelSesModu;
+    // Güneş vakti gibi 5 vakit dışındaki bildirimlerde asla ezan çalmaz; standart cihaz sesi kullanılır
+    if (!ezanDestekliVakitMi(key) && mod == 'ezan') {
+      return 'kisa';
+    }
+    return mod;
+  }
 
   BildirimAyarlariModel vakitGuncelle({
     required String vakitKey,
@@ -1419,7 +1437,8 @@ class BildirimAyarlariModel {
       yeniCikmadan[vakitKey] = vakitCikmadanDeger;
     }
     if (sesModuDeger != null) {
-      yeniSes[vakitKey] = sesModuDeger;
+      yeniSes[vakitKey] =
+          (!ezanDestekliVakitMi(vakitKey) && sesModuDeger == 'ezan') ? 'kisa' : sesModuDeger;
     }
     return BildirimAyarlariModel(
       tamVaktinde: yeniTam,
@@ -1432,7 +1451,8 @@ class BildirimAyarlariModel {
 
   BildirimAyarlariModel tumVakitlerinSesModunuDegistir(String yeniGenelSes) {
     final yeniSes = <String, String>{
-      for (final k in vakitAnahtarlari) k: yeniGenelSes,
+      for (final k in vakitAnahtarlari)
+        k: (!ezanDestekliVakitMi(k) && yeniGenelSes == 'ezan') ? 'kisa' : yeniGenelSes,
     };
     return BildirimAyarlariModel(
       tamVaktinde: Map<String, bool>.from(tamVaktinde),
@@ -1497,12 +1517,12 @@ class BildirimAyarlariModel {
       for (final k in vakitAnahtarlari) {
         final v = rawSes[k]?.toString();
         if (v == 'ezan' || v == 'kisa' || v == 'sessiz') {
-          ses[k] = v!;
+          ses[k] = (!ezanDestekliVakitMi(k) && v == 'ezan') ? 'kisa' : v!;
         }
       }
     } else {
       for (final k in vakitAnahtarlari) {
-        ses[k] = genelSes;
+        ses[k] = (!ezanDestekliVakitMi(k) && genelSes == 'ezan') ? 'kisa' : genelSes;
       }
     }
 
@@ -1519,15 +1539,26 @@ class BildirimAyarlariModel {
 class BildirimAyarlariServisi {
   static const String _storageKey = 'nur_huzur_bildirim_ayarlari_v3';
 
-  // 3 Farklı Ses Kanalı (Android 8.0+ kanal sesleri oluşturulduktan sonra değiştirilemediği için her ses moduna özel kanal):
-  // 1. Tam Ezan Sesi Kanalı -> android/app/src/main/res/raw/adhan.mp3 (Türk Makamı Ezan sesi için vakti_beraat_turk_ezan_v4)
-  static const String _kanalTamEzanId = 'vakti_beraat_turk_ezan_v4';
-  // 2. Kısa Uyarı Sesi Kanalı -> android/app/src/main/res/raw/adhan_short.wav
-  static const String _kanalKisaUyariId = 'vakti_huzur_kisa_uyari_v2';
+  // Bildirim Kanalları (Android 8.0+ ses önbelleği ayrımı):
+  // 1. SADECE 5 Vakit Namaz (İmsak, Öğle, İkindi, Akşam, Yatsı) -> Türk Makamı Ezan Sesi (raw/adhan.mp3)
+  static const String _kanalTamEzanId = 'vakti_beraat_ezan_5vakit_v5';
+  // 2. Namaz Vakti Standart Bildirim (Güneş veya ezan kapalı vakitler) -> Cihazın standart varsayılan bildirim sesi
+  static const String _kanalStandartUyariId = 'vakti_beraat_standart_uyari_v5';
   // 3. Sessiz Bildirim Kanalı -> playSound: false
-  static const String _kanalSessizId = 'vakti_huzur_sessiz_v2';
-  // 4. Vakit Çıkmadan Önce Hatırlatıcı Kanalı -> adhan_short.wav
-  static const String _kanalCikmadanId = 'vakti_huzur_vakit_cikmadan_v2';
+  static const String _kanalSessizId = 'vakti_beraat_sessiz_v5';
+  // 4. Vakit Çıkmadan Önce Hatırlatıcı -> Cihazın standart varsayılan bildirim sesi (kesinlikle ezan çalmaz)
+  static const String _kanalCikmadanId = 'vakti_beraat_hatirlatma_standart_v5';
+  // 5. Günlük Ayet & Hadis Bildirimleri -> Cihazın standart varsayılan bildirim sesi (kesinlikle ezan çalmaz)
+  static const String _kanalGunlukIcerikId = 'vakti_beraat_gunluk_ayet_standart_v5';
+
+  static const List<String> _eskiSilinecekKanallar = [
+    'vakti_huzur_ezan_v2',
+    'vakti_huzur_kisa_uyari_v2',
+    'vakti_huzur_sessiz_v2',
+    'vakti_huzur_vakit_cikmadan_v2',
+    'vakti_beraat_medine_ezan_v3',
+    'vakti_beraat_turk_ezan_v4',
+  ];
 
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _baslatildi = false;
@@ -1570,34 +1601,63 @@ class BildirimAyarlariServisi {
     } catch (_) {}
   }
 
-  static NotificationDetails _sesModunaGoreDetayOlustur(String sesModu, {bool cikmadanMi = false}) {
-    if (cikmadanMi) {
+  static NotificationDetails _sesModunaGoreDetayOlustur(
+    String sesModu, {
+    bool cikmadanMi = false,
+    bool gunlukIcerikMi = false,
+  }) {
+    // 1. Günlük Ayet / Hadis bildirimleri -> Her zaman cihazın standart varsayılan bildirim sesi (ezan çalmaz)
+    if (gunlukIcerikMi) {
       return const NotificationDetails(
         android: AndroidNotificationDetails(
-          _kanalCikmadanId,
-          'Vakit Çıkmadan Önce Hatırlatıcı',
-          channelDescription: 'Namaz vakti çıkmadan önce kısa uyarı sesiyle hatırlatma bildirimi gönderir.',
-          importance: Importance.high,
-          priority: Priority.high,
+          _kanalGunlukIcerikId,
+          'Günlük Ayet & Hadis Bildirimleri',
+          channelDescription: 'Her gün seçkin bir ayet veya hadis bildirimi (cihazın standart bildirim sesi).',
+          importance: Importance.defaultImportance,
+          priority: Priority.defaultPriority,
           playSound: true,
-          sound: RawResourceAndroidNotificationSound('adhan_short'),
           enableVibration: true,
           icon: '@mipmap/ic_launcher',
         ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
+          presentBanner: true,
+          presentList: true,
           presentBadge: true,
           presentSound: true,
-          sound: 'adhan_short.wav',
         ),
       );
     }
 
+    // 2. Vakit Çıkmadan Önce Hatırlatmalar -> Her zaman cihazın standart varsayılan bildirim sesi (ezan çalmaz)
+    if (cikmadanMi) {
+      return const NotificationDetails(
+        android: AndroidNotificationDetails(
+          _kanalCikmadanId,
+          'Vakit Çıkmadan Önce Hatırlatıcı',
+          channelDescription: 'Namaz vakti çıkmadan önce cihazın standart bildirim sesiyle hatırlatma gönderir.',
+          importance: Importance.high,
+          priority: Priority.high,
+          playSound: true,
+          enableVibration: true,
+          icon: '@mipmap/ic_launcher',
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBanner: true,
+          presentList: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+      );
+    }
+
+    // 3. Sessiz Bildirim
     if (sesModu == 'sessiz') {
       return const NotificationDetails(
         android: AndroidNotificationDetails(
           _kanalSessizId,
-          'Namaz Vakti Bildirimleri (Sessiz)',
+          'Sessiz Bildirimler',
           channelDescription: 'Namaz vakti girdiğinde ses çalmadan sessiz bildirim gönderir.',
           importance: Importance.high,
           priority: Priority.high,
@@ -1607,40 +1667,43 @@ class BildirimAyarlariServisi {
         ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
+          presentBanner: true,
+          presentList: true,
           presentBadge: true,
           presentSound: false,
         ),
       );
     }
 
-    if (sesModu == 'kisa') {
+    // 4. Standart Bildirim Sesi (Güneş vakti veya ezan kapalı vakitler) -> Cihazın varsayılan sesi (ezan çalmaz)
+    if (sesModu == 'kisa' || sesModu == 'standart') {
       return const NotificationDetails(
         android: AndroidNotificationDetails(
-          _kanalKisaUyariId,
-          'Namaz Vakti Kısa Uyarı Sesi',
-          channelDescription: 'Namaz vakti girdiğinde huzurlu kısa uyarı sesiyle bildirim gönderir.',
-          importance: Importance.max,
+          _kanalStandartUyariId,
+          'Namaz Vakti Standart Bildirim',
+          channelDescription: 'Güneş vakti ve standart bildirim seçilen vakitler için cihazın varsayılan sesi.',
+          importance: Importance.high,
           priority: Priority.high,
           playSound: true,
-          sound: RawResourceAndroidNotificationSound('adhan_short'),
           enableVibration: true,
           icon: '@mipmap/ic_launcher',
         ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
+          presentBanner: true,
+          presentList: true,
           presentBadge: true,
           presentSound: true,
-          sound: 'adhan_short.wav',
         ),
       );
     }
 
-    // Varsayılan: 'ezan' -> Tam Ezan Sesi (Android: raw/adhan.mp3 -> 'adhan' & iOS: 28 sn 'adhan.wav')
+    // 5. YALNIZCA 5 Vakit Namaz ('ezan') -> Türk Makamı Ezan Sesi (Android: raw/adhan.mp3 & iOS: adhan.wav)
     return const NotificationDetails(
       android: AndroidNotificationDetails(
         _kanalTamEzanId,
-        'Sesli Ezan Okuma (Tam Ezan Bildirimi)',
-        channelDescription: 'Diyanet namaz vakti girdiğinde gerçek ezan sesiyle (adhan) bildirim gönderir.',
+        '5 Vakit Namaz Ezan Sesi',
+        channelDescription: 'İmsak, Öğle, İkindi, Akşam ve Yatsı vakitleri girdiğinde ezan sesiyle bildirim gönderir.',
         importance: Importance.max,
         priority: Priority.max,
         playSound: true,
@@ -1683,12 +1746,19 @@ class BildirimAyarlariServisi {
       final androidPlugin =
           _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
-        // 1. Tam Ezan Sesi Kanalı (raw/adhan.mp3)
+        // Eski sürümlerden kalan ve kısa ezan sesi önbellekleyen kanalları temizle
+        for (final eskiId in _eskiSilinecekKanallar) {
+          try {
+            await androidPlugin.deleteNotificationChannel(channelId: eskiId);
+          } catch (_) {}
+        }
+
+        // 1. SADECE 5 Vakit Namaz (İmsak, Öğle, İkindi, Akşam, Yatsı) Ezan Kanalı (raw/adhan.mp3)
         await androidPlugin.createNotificationChannel(
           const AndroidNotificationChannel(
             _kanalTamEzanId,
-            'Sesli Ezan Okuma (Tam Ezan Bildirimi)',
-            description: 'Namaz vakitleri girdiğinde gerçek ezan sesiyle (adhan) bildirim gönderir.',
+            '5 Vakit Namaz Ezan Sesi',
+            description: 'İmsak, Öğle, İkindi, Akşam ve Yatsı vakitleri girdiğinde ezan sesiyle bildirim gönderir.',
             importance: Importance.max,
             playSound: true,
             sound: RawResourceAndroidNotificationSound('adhan'),
@@ -1697,15 +1767,14 @@ class BildirimAyarlariServisi {
             showBadge: true,
           ),
         );
-        // 2. Kısa Uyarı Sesi Kanalı (raw/adhan_short.wav)
+        // 2. Namaz Vakti Standart Bildirim Kanalı (Cihazın varsayılan bildirim sesi)
         await androidPlugin.createNotificationChannel(
           const AndroidNotificationChannel(
-            _kanalKisaUyariId,
-            'Namaz Vakti Kısa Uyarı Sesi',
-            description: 'Namaz vakitleri girdiğinde kısa huzurlu uyarı sesiyle bildirim gönderir.',
-            importance: Importance.max,
+            _kanalStandartUyariId,
+            'Namaz Vakti Standart Bildirim',
+            description: 'Güneş vakti ve standart ses seçilen vakitler için cihazın varsayılan bildirim sesi.',
+            importance: Importance.high,
             playSound: true,
-            sound: RawResourceAndroidNotificationSound('adhan_short'),
             enableVibration: true,
             showBadge: true,
           ),
@@ -1714,7 +1783,7 @@ class BildirimAyarlariServisi {
         await androidPlugin.createNotificationChannel(
           const AndroidNotificationChannel(
             _kanalSessizId,
-            'Namaz Vakti Bildirimleri (Sessiz)',
+            'Sessiz Bildirimler',
             description: 'Namaz vakitleri girdiğinde sessiz bildirim gönderir.',
             importance: Importance.high,
             playSound: false,
@@ -1722,15 +1791,26 @@ class BildirimAyarlariServisi {
             showBadge: true,
           ),
         );
-        // 4. Vakit Çıkmadan Önce Kanalı
+        // 4. Vakit Çıkmadan Önce Hatırlatıcı Kanalı (Cihazın varsayılan bildirim sesi — ezan çalmaz)
         await androidPlugin.createNotificationChannel(
           const AndroidNotificationChannel(
             _kanalCikmadanId,
             'Vakit Çıkmadan Önce Hatırlatıcı',
-            description: 'Namaz vakti çıkmadan önce hatırlatma bildirimi gönderir.',
+            description: 'Namaz vakti çıkmadan önce cihazın standart bildirim sesiyle hatırlatma gönderir.',
             importance: Importance.high,
             playSound: true,
-            sound: RawResourceAndroidNotificationSound('adhan_short'),
+            enableVibration: true,
+            showBadge: true,
+          ),
+        );
+        // 5. Günlük Ayet & Hadis Bildirim Kanalı (Cihazın varsayılan bildirim sesi — ezan çalmaz)
+        await androidPlugin.createNotificationChannel(
+          const AndroidNotificationChannel(
+            _kanalGunlukIcerikId,
+            'Günlük Ayet & Hadis Bildirimleri',
+            description: 'Her gün seçkin bir ayet veya hadis bildirimi (cihazın standart bildirim sesi).',
+            importance: Importance.defaultImportance,
+            playSound: true,
             enableVibration: true,
             showBadge: true,
           ),
@@ -1905,12 +1985,18 @@ class BildirimAyarlariServisi {
         final hm = saatParcala(saatStr);
         if (hm == null) continue;
 
-        // 1. TAM VAKTİNDE BİLDİRİMİ (ID: 100..105) — Vaktin ses moduna ('ezan', 'kisa', 'sessiz') göre!
+        // 1. TAM VAKTİNDE BİLDİRİMİ (ID: 100..105)
+        // SADECE 5 vakit namazda (İmsak, Öğle, İkindi, Akşam, Yatsı) ezan sesi çalar;
+        // Güneş vakti ve diğer hatırlatmalar cihazın standart varsayılan bildirim sesini kullanır.
         if (ayar.vakitTamAktifMi(key)) {
-          final sesModu = ayar.vakitSesModuGetir(key);
-          final tamDetay = _sesModunaGoreDetayOlustur(sesModu);
+          final hamSesModu = ayar.vakitSesModuGetir(key);
+          final gercekSesModu =
+              (hamSesModu == 'ezan' && BildirimAyarlariModel.ezanDestekliVakitMi(key))
+                  ? 'ezan'
+                  : (hamSesModu == 'sessiz' ? 'sessiz' : 'standart');
+          final tamDetay = _sesModunaGoreDetayOlustur(gercekSesModu);
           final zaman = gelecekZamanOlustur(hm.$1, hm.$2);
-          final ezanEtiketi = sesModu == 'ezan' ? '🔊 ' : '';
+          final ezanEtiketi = gercekSesModu == 'ezan' ? '🔊 ' : '';
           final baslik = Ceviri.sec(
             dil,
             tr: '$ezanEtiketi🕌 $konum • $ad Vakti Girdi ($saatStr)',
@@ -1920,10 +2006,18 @@ class BildirimAyarlariServisi {
           );
           final icerik = Ceviri.sec(
             dil,
-            tr: '$konum için $ad vakti girdi ($saatStr). Hayye ale’s-salâh, Hayye ale’l-felâh!',
-            en: '$ad time has entered for $konum. Hayya alas-salah!',
-            de: 'Die Gebetszeit für $ad in $konum hat begonnen ($saatStr). Hayya alas-salah!',
-            fr: 'L’heure de la prière de $ad est entrée pour $konum ($saatStr). Hayya alas-salah !',
+            tr: key == 'gunes'
+                ? '$konum için Güneş doğdu ($saatStr). Hayırlı ve bereketli bir gün dileriz.'
+                : '$konum için $ad vakti girdi ($saatStr). Hayye ale’s-salâh, Hayye ale’l-felâh!',
+            en: key == 'gunes'
+                ? 'Sunrise time for $konum ($saatStr). Wishing you a blessed day.'
+                : '$ad time has entered for $konum. Hayya alas-salah!',
+            de: key == 'gunes'
+                ? 'Sonnenaufgang in $konum ($saatStr). Wir wünschen einen gesegneten Tag.'
+                : 'Die Gebetszeit für $ad in $konum hat begonnen ($saatStr). Hayya alas-salah!',
+            fr: key == 'gunes'
+                ? 'Lever du soleil pour $konum ($saatStr). Nous vous souhaitons une journée bénie.'
+                : 'L’heure de la prière de $ad est entrée pour $konum ($saatStr). Hayya alas-salah !',
           );
           await guvenliZamanla(
             id: 100 + i,
@@ -1978,10 +2072,10 @@ class BildirimAyarlariServisi {
         }
       }
 
-      // 3. GÜNÜN AYETİ BİLDİRİMİ (Her gün 10:00 — ID: 300..316, her gün farklı ayet!)
+      // 3. GÜNÜN AYETİ BİLDİRİMİ (Her gün 10:00 — ID: 300..316, her gün farklı ayet — STANDART SİSTEM SESİ)
       if (ayar.gununAyetiBildirimi && kSecmeWidgetAyetleri.isNotEmpty) {
         final ilkAyetZaman = gelecekZamanOlustur(10, 0);
-        final kisaDetay = _sesModunaGoreDetayOlustur('kisa');
+        final standartAyetDetay = _sesModunaGoreDetayOlustur('standart', gunlukIcerikMi: true);
         final toplamGun = kSecmeWidgetAyetleri.length;
 
         for (int gunOffset = 0; gunOffset < toplamGun; gunOffset++) {
@@ -2005,7 +2099,7 @@ class BildirimAyarlariServisi {
             baslik: baslik,
             icerik: icerik,
             zaman: hedefZaman,
-            detay: kisaDetay,
+            detay: standartAyetDetay,
             gunlukTekrar: false,
           );
         }
@@ -2127,13 +2221,13 @@ class BildirimAyarlariServisi {
         fr: '🔊 Adhan Complet',
       );
     }
-    if (mod == 'kisa') {
+    if (mod == 'kisa' || mod == 'standart') {
       return Ceviri.sec(
         dil,
-        tr: '🔔 Kısa Uyarı Sesi',
-        en: '🔔 Short Tone',
-        de: '🔔 Kurzer Ton',
-        fr: '🔔 Alerte Courte',
+        tr: '🔔 Standart Ses',
+        en: '🔔 Default Sound',
+        de: '🔔 Standardton',
+        fr: '🔔 Son standard',
       );
     }
     return Ceviri.sec(
@@ -2561,9 +2655,13 @@ class BildirimAyarlariServisi {
                                                   borderRadius: BorderRadius.circular(6),
                                                   onTap: () {
                                                     HapticFeedback.selectionClick();
-                                                    final siradakiMod = vSes == 'ezan'
-                                                        ? 'kisa'
-                                                        : (vSes == 'kisa' ? 'sessiz' : 'ezan');
+                                                    final ezanIzinli =
+                                                        BildirimAyarlariModel.ezanDestekliVakitMi(key);
+                                                    final siradakiMod = ezanIzinli
+                                                        ? (vSes == 'ezan'
+                                                            ? 'kisa'
+                                                            : (vSes == 'kisa' ? 'sessiz' : 'ezan'))
+                                                        : (vSes == 'sessiz' ? 'kisa' : 'sessiz');
                                                     guncelle(
                                                       ayar.vakitGuncelle(
                                                         vakitKey: key,

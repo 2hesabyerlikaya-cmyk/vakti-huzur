@@ -369,25 +369,59 @@ class VaktiHuzurWidgetServisi {
     );
   }
 
-  /// Hedef namaz vaktinin tam sistem zaman damgasını (epoch milliseconds) hesaplar
-  static int _hedefVakitTimestampMsHesapla(CanliNamazVakitleriModel v, DateTime simdi) {
-    final saatler = [v.imsak, v.gunes, v.ogle, v.ikindi, v.aksam, v.yatsi];
-    for (final s in saatler) {
+  /// Verilen vakit modeli için sistem saatine göre sıradaki vakti, kalan süreyi ve hedef timestamp'i hesaplar
+  static ({String key, String ad, Duration kalan, int hedefTimestampMs, String kalanMetin})
+      siradakiVakitVeKalanHesapla(CanliNamazVakitleriModel v, String dil, {DateTime? refZaman}) {
+    final simdi = refZaman ?? DateTime.now();
+    final liste = <(String, String)>[
+      ('imsak', v.imsak),
+      ('gunes', v.gunes),
+      ('ogle', v.ogle),
+      ('ikindi', v.ikindi),
+      ('aksam', v.aksam),
+      ('yatsi', v.yatsi),
+    ];
+
+    for (final (k, s) in liste) {
       final parcalar = s.trim().split(':');
       if (parcalar.length >= 2) {
         final h = int.tryParse(parcalar[0]) ?? 0;
         final m = int.tryParse(parcalar[1]) ?? 0;
         final aday = DateTime(simdi.year, simdi.month, simdi.day, h, m);
         if (aday.isAfter(simdi)) {
-          return aday.millisecondsSinceEpoch;
+          final fark = aday.difference(simdi);
+          final saat = fark.inHours.toString().padLeft(2, '0');
+          final dk = (fark.inMinutes % 60).toString().padLeft(2, '0');
+          return (
+            key: k,
+            ad: Ceviri.m(dil, k),
+            kalan: fark,
+            hedefTimestampMs: aday.millisecondsSinceEpoch,
+            kalanMetin: '${saat}s ${dk}dk',
+          );
         }
       }
     }
+
     final imsakParca = v.imsak.trim().split(':');
     final ih = imsakParca.length >= 2 ? (int.tryParse(imsakParca[0]) ?? 5) : 5;
     final im = imsakParca.length >= 2 ? (int.tryParse(imsakParca[1]) ?? 48) : 48;
-    final yarin = simdi.add(const Duration(days: 1));
-    return DateTime(yarin.year, yarin.month, yarin.day, ih, im).millisecondsSinceEpoch;
+    final yarinImsak = DateTime(simdi.year, simdi.month, simdi.day + 1, ih, im);
+    final fark = yarinImsak.difference(simdi);
+    final saat = fark.inHours.toString().padLeft(2, '0');
+    final dk = (fark.inMinutes % 60).toString().padLeft(2, '0');
+    return (
+      key: 'imsak',
+      ad: Ceviri.m(dil, 'imsak'),
+      kalan: fark,
+      hedefTimestampMs: yarinImsak.millisecondsSinceEpoch,
+      kalanMetin: '${saat}s ${dk}dk',
+    );
+  }
+
+  /// Hedef namaz vaktinin tam sistem zaman damgasını (epoch milliseconds) hesaplar
+  static int _hedefVakitTimestampMsHesapla(CanliNamazVakitleriModel v, DateTime simdi) {
+    return siradakiVakitVeKalanHesapla(v, 'TR', refZaman: simdi).hedefTimestampMs;
   }
 
   /// Hem Android hem iOS ana ekran & kilit ekranı widget'larının verilerini senkronize eder

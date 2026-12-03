@@ -6,16 +6,35 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.SystemClock
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetPlugin
 import es.antonborri.home_widget.HomeWidgetProvider
 
 class VaktiHuzurNamazWidgetProvider : HomeWidgetProvider() {
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(context)
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        onUpdate(context, appWidgetManager, intArrayOf(appWidgetId), HomeWidgetPlugin.getData(context))
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val act = intent.action ?: return
         if (act == VaktiBeraatWidgetHelper.ACTION_WIDGET_TICK ||
+            act == VaktiBeraatWidgetHelper.ACTION_WIDGET_PRAYER_TRANSITION ||
+            act == VaktiBeraatWidgetHelper.ACTION_WIDGET_MIDNIGHT_REFRESH ||
+            act == VaktiBeraatWidgetHelper.ACTION_WIDGET_HEARTBEAT ||
             act == Intent.ACTION_USER_PRESENT ||
             act == Intent.ACTION_SCREEN_ON ||
             act == Intent.ACTION_TIME_CHANGED ||
@@ -41,12 +60,8 @@ class VaktiHuzurNamazWidgetProvider : HomeWidgetProvider() {
         val siradakiBilgi = VaktiBeraatWidgetHelper.hesaplaSiradakiVakit(widgetData)
         val canliKalanMs = (siradakiBilgi.hedefEpochMs - System.currentTimeMillis()).coerceAtLeast(1000L)
 
-        VaktiBeraatWidgetHelper.zamanlayiciKur(
-            context,
-            VaktiHuzurNamazWidgetProvider::class.java,
-            siradakiBilgi.hedefEpochMs,
-            701
-        )
+        // Vakit bitiş anı + Gece yarısı + 15 dk anti-drift RTC_WAKEUP alarmlarını planla
+        VaktiBeraatWidgetHelper.zamanlayicilariPlanla(context, siradakiBilgi.hedefEpochMs)
 
         for (widgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.vakti_huzur_namaz_widget)
@@ -75,7 +90,7 @@ class VaktiHuzurNamazWidgetProvider : HomeWidgetProvider() {
             views.setChronometer(
                 R.id.tv_kalan_sure,
                 SystemClock.elapsedRealtime() + canliKalanMs,
-                null,
+                "%s",
                 true
             )
 

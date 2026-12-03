@@ -266,28 +266,53 @@ struct VaktiHuzurProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<VaktiHuzurEntry>) -> Void) {
         let simdi = Date()
-        let ilkEntry = kayitliVeridenEntry(for: simdi)
-        var entries: [VaktiHuzurEntry] = [ilkEntry]
-
-        // Hedef namaz vaktinin timestamp'ine (hedefTarih) kadar her 5 dakikada bir ve
-        // vakit geçiş anında sistem saatinden farkı hesaplayan timeline kayıtları oluştur
         let takvim = Calendar.current
-        let geceYarisi = takvim.startOfDay(for: simdi.addingTimeInterval(86400))
-        let sinirTarih = min(ilkEntry.hedefTarih, geceYarisi)
+        let ufukTarihi = simdi.addingTimeInterval(48 * 3600)
 
-        var adim = simdi.addingTimeInterval(300)
-        while adim < sinirTarih {
-            entries.append(kayitliVeridenEntry(for: adim))
-            adim = adim.addingTimeInterval(300)
+        // Önümüzdeki 48 saat boyunca TÜM vakit geçiş anlarını ve gece yarısı (00:00:01)
+        // dönümlerini önceden Timeline içine ekle — böylece iOS arka planda yeniden yüklemeyi
+        // ertelediğinde bile widget hiçbir vakitte ve gece yarısında asla donmaz veya kaymaz.
+        var gecisTarihleri: [Date] = [simdi]
+
+        let bugunBas = takvim.startOfDay(for: simdi)
+        if let yarinGeceYarisi = takvim.date(byAdding: .day, value: 1, to: bugunBas)?.addingTimeInterval(1) {
+            gecisTarihleri.append(yarinGeceYarisi)
+        }
+        if let oburGunGeceYarisi = takvim.date(byAdding: .day, value: 2, to: bugunBas)?.addingTimeInterval(1) {
+            gecisTarihleri.append(oburGunGeceYarisi)
         }
 
-        if ilkEntry.hedefTarih > simdi && ilkEntry.hedefTarih < geceYarisi {
-            let gecisTarihi = ilkEntry.hedefTarih.addingTimeInterval(1)
-            entries.append(kayitliVeridenEntry(for: gecisTarihi))
+        var imlec = simdi
+        var guvenlikSayac = 0
+        while imlec < ufukTarihi && guvenlikSayac < 16 {
+            let e = kayitliVeridenEntry(for: imlec)
+            let sonrakiGecis = e.hedefTarih.addingTimeInterval(1)
+            if sonrakiGecis <= imlec {
+                break
+            }
+            if sonrakiGecis < ufukTarihi {
+                gecisTarihleri.append(sonrakiGecis)
+            }
+            imlec = sonrakiGecis
+            guvenlikSayac += 1
         }
-        entries.append(kayitliVeridenEntry(for: geceYarisi))
 
-        let sonrakiYenileme = min(ilkEntry.hedefTarih.addingTimeInterval(1), geceYarisi)
+        // Kronolojik sırala ve birbirine 2 saniyeden yakın kopyaları temizle
+        gecisTarihleri.sort()
+        var benzersizTarihler: [Date] = []
+        for t in gecisTarihleri {
+            if let son = benzersizTarihler.last, t.timeIntervalSince(son) < 2.0 {
+                continue
+            }
+            benzersizTarihler.append(t)
+        }
+
+        let entries = benzersizTarihler.map { kayitliVeridenEntry(for: $0) }
+        let ilkHedef = entries.first?.hedefTarih ?? simdi.addingTimeInterval(3600)
+        let geceYarisi = takvim.date(byAdding: .day, value: 1, to: bugunBas)?.addingTimeInterval(2)
+            ?? simdi.addingTimeInterval(86400)
+        let sonrakiYenileme = min(ilkHedef.addingTimeInterval(2), geceYarisi)
+
         let timeline = Timeline(entries: entries, policy: .after(sonrakiYenileme))
         completion(timeline)
     }
@@ -513,10 +538,10 @@ private let naneBeyaz = Color(red: 0.72, green: 0.83, blue: 0.77)
 @ViewBuilder
 private func canliGeriSayimMetni(_ entry: VaktiHuzurEntry) -> some View {
     if #available(iOSApplicationExtension 16.0, *) {
-        Text(timerInterval: entry.date...entry.hedefTarih, countsDown: true)
+        Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true)
             .monospacedDigit()
     } else {
-        Text(entry.hedefTarih, style: .timer)
+        Text(max(entry.hedefTarih, entry.date.addingTimeInterval(1)), style: .timer)
             .monospacedDigit()
     }
 }
@@ -582,16 +607,15 @@ struct VaktiHuzurNamazWidgetView: View {
                     HStack(spacing: 4) {
                         Text("Kalan:")
                             .font(.system(size: 11, weight: .medium))
-                        Text(timerInterval: entry.date...entry.hedefTarih, countsDown: true)
+                        canliGeriSayimMetni(entry)
                             .font(.system(size: 11.5, weight: .bold))
-                            .monospacedDigit()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryInline:
-                Text("\(entry.siradakiVakit) • \(entry.kalanSure)")
+                Text("\(entry.siradakiVakitKisa) • \(Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true))")
                     .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryCircular:
@@ -599,9 +623,8 @@ struct VaktiHuzurNamazWidgetView: View {
                     Text(entry.siradakiVakitKisa)
                         .font(.system(size: 9, weight: .semibold))
                         .lineLimit(1)
-                    Text(timerInterval: entry.date...entry.hedefTarih, countsDown: true)
+                    canliGeriSayimMetni(entry)
                         .font(.system(size: 10, weight: .bold))
-                        .monospacedDigit()
                         .minimumScaleFactor(0.65)
                         .multilineTextAlignment(.center)
                 }
@@ -856,16 +879,15 @@ struct VaktiHuzurSiradakiWidgetView: View {
                     HStack(spacing: 4) {
                         Text("Kalan:")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text(timerInterval: entry.date...entry.hedefTarih, countsDown: true)
+                        canliGeriSayimMetni(entry)
                             .font(.system(size: 12, weight: .bold))
-                            .monospacedDigit()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryInline:
-                Text("\(entry.siradakiVakit) • \(entry.kalanSure)")
+                Text("\(entry.siradakiVakitKisa) • \(Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true))")
                     .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryCircular:
@@ -873,9 +895,8 @@ struct VaktiHuzurSiradakiWidgetView: View {
                     Text(entry.siradakiVakitKisa)
                         .font(.system(size: 9, weight: .semibold))
                         .lineLimit(1)
-                    Text(timerInterval: entry.date...entry.hedefTarih, countsDown: true)
+                    canliGeriSayimMetni(entry)
                         .font(.system(size: 10, weight: .bold))
-                        .monospacedDigit()
                         .minimumScaleFactor(0.65)
                         .multilineTextAlignment(.center)
                 }

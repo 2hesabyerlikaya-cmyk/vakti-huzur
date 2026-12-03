@@ -79,7 +79,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
-        VaktiBeraatWidgetHelper.tumSayacWidgetlariniSimdiYenile(applicationContext)
+        VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(applicationContext)
     }
 
     override fun onDestroy() {

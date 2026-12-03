@@ -25,6 +25,8 @@
 # 3. Uygulama Ana Sınıfı ve Widget BroadcastReceiver Sınıflarını Koru
 -keep class com.berat.vaktiberaat.MainActivity { *; }
 -keep class com.berat.vaktiberaat.*WidgetProvider { *; }
+-keep class com.berat.vaktiberaat.*Receiver { *; }
+-keep class com.berat.vaktiberaat.VaktiBeraatWidgetHelper { *; }
 -keep class es.antonborri.home_widget.** { *; }
 
 # 4. Bildirim Alıcılarını (flutter_local_notifications & GSON) Koru

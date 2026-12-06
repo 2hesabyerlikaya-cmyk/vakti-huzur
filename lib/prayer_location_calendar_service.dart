@@ -35,6 +35,8 @@ class CanliNamazVakitleriModel {
   final double kibleAcisiDerece;
   final double kabeMesafeKm;
   final bool gpsKaynakliMi;
+  final String tarihIso;
+  final Map<String, Map<String, String>> gunlukVakitTakvimi;
 
   const CanliNamazVakitleriModel({
     required this.konumAdi,
@@ -55,7 +57,47 @@ class CanliNamazVakitleriModel {
     required this.kibleAcisiDerece,
     required this.kabeMesafeKm,
     this.gpsKaynakliMi = false,
+    this.tarihIso = '',
+    this.gunlukVakitTakvimi = const {},
   });
+
+  static String isoTarihAnahtari(DateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  Map<String, String> get bugunHaritasi => {
+        'imsak': imsak,
+        'gunes': gunes,
+        'ogle': ogle,
+        'ikindi': ikindi,
+        'aksam': aksam,
+        'yatsi': yatsi,
+      };
+
+  /// Verilen tarih için kayıtlı çok günlük takvimden (bugün/yarın/aylık) kesin vakitleri döndürür.
+  Map<String, String> tarihIcinVakitler(DateTime tarih) {
+    final key = isoTarihAnahtari(tarih);
+    final kayit = gunlukVakitTakvimi[key];
+    if (kayit != null &&
+        (kayit['imsak']?.isNotEmpty ?? false) &&
+        (kayit['yatsi']?.isNotEmpty ?? false)) {
+      return {
+        'imsak': kayit['imsak'] ?? imsak,
+        'gunes': kayit['gunes'] ?? gunes,
+        'ogle': kayit['ogle'] ?? ogle,
+        'ikindi': kayit['ikindi'] ?? ikindi,
+        'aksam': kayit['aksam'] ?? aksam,
+        'yatsi': kayit['yatsi'] ?? yatsi,
+      };
+    }
+    return bugunHaritasi;
+  }
+
+  /// Yarının kesin namaz vakitlerini döndürür (yoksa bugünün vakitlerine düşer).
+  Map<String, String> yarinVakitleri({DateTime? refZaman}) {
+    final simdi = refZaman ?? DateTime.now();
+    final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1);
+    return tarihIcinVakitler(yarin);
+  }
 
   String tarihBanner(String dil) {
     if (dil == 'EN') return '$miladiTarihEn  •  $hicriTarihEn';
@@ -82,6 +124,8 @@ class CanliNamazVakitleriModel {
         'kibleAcisiDerece': kibleAcisiDerece,
         'kabeMesafeKm': kabeMesafeKm,
         'gpsKaynakliMi': gpsKaynakliMi,
+        'tarihIso': tarihIso,
+        'gunlukVakitTakvimi': gunlukVakitTakvimi,
       };
 
   factory CanliNamazVakitleriModel.fromJson(Map<String, dynamic> m) {
@@ -93,16 +137,35 @@ class CanliNamazVakitleriModel {
         ? NamazVeKonumServisi.enYakinIlIlceBul(lat, lon)
         : rawKonum;
 
+    final Map<String, Map<String, String>> takvim = {};
+    final hamTakvim = m['gunlukVakitTakvimi'];
+    if (hamTakvim is Map) {
+      hamTakvim.forEach((k, v) {
+        if (v is Map) {
+          final gun = <String, String>{};
+          v.forEach((vk, vv) {
+            if (vv != null) gun[vk.toString()] = vv.toString();
+          });
+          if (gun.isNotEmpty) {
+            takvim[k.toString()] = gun;
+          }
+        }
+      });
+    }
+
+    final bugunKey = isoTarihAnahtari(DateTime.now());
+    final bugunTakvim = takvim[bugunKey];
+
     return CanliNamazVakitleriModel(
       konumAdi: temizKonum,
       enlem: lat,
       boylam: lon,
-      imsak: m['imsak']?.toString() ?? '06:05',
-      gunes: m['gunes']?.toString() ?? '07:31',
-      ogle: m['ogle']?.toString() ?? '12:53',
-      ikindi: m['ikindi']?.toString() ?? '15:38',
-      aksam: m['aksam']?.toString() ?? '18:04',
-      yatsi: m['yatsi']?.toString() ?? '19:25',
+      imsak: bugunTakvim?['imsak'] ?? m['imsak']?.toString() ?? '06:05',
+      gunes: bugunTakvim?['gunes'] ?? m['gunes']?.toString() ?? '07:31',
+      ogle: bugunTakvim?['ogle'] ?? m['ogle']?.toString() ?? '12:53',
+      ikindi: bugunTakvim?['ikindi'] ?? m['ikindi']?.toString() ?? '15:38',
+      aksam: bugunTakvim?['aksam'] ?? m['aksam']?.toString() ?? '18:04',
+      yatsi: bugunTakvim?['yatsi'] ?? m['yatsi']?.toString() ?? '19:25',
       hicriTarihTr: m['hicriTarihTr']?.toString() ?? '24 Cemâziyelevvel 1448',
       hicriTarihEn: m['hicriTarihEn']?.toString() ?? '24 Jumada al-Ula 1448 AH',
       hicriTarihAr: m['hicriTarihAr']?.toString() ?? '٢٤ جمادى الأولى ١٤٤٨ هـ',
@@ -114,6 +177,8 @@ class CanliNamazVakitleriModel {
       kabeMesafeKm:
           (m['kabeMesafeKm'] as num?)?.toDouble() ?? NamazVeKonumServisi.kabeMesafeHesaplaKm(lat, lon),
       gpsKaynakliMi: m['gpsKaynakliMi'] == true,
+      tarihIso: bugunTakvim != null ? bugunKey : (m['tarihIso']?.toString() ?? ''),
+      gunlukVakitTakvimi: takvim,
     );
   }
 }
@@ -236,8 +301,10 @@ class NamazVeKonumServisi {
     return 'İstanbul / Fatih';
   }
 
-  /// NOAA WMM (World Magnetic Model 2025/2026) küresel harmonik katsayılarıyla
+  /// NOAA WMM2025 (World Magnetic Model) 4. derece küresel harmonik katsayılarıyla
   /// verilen koordinattaki Manyetik Sapma (Magnetic Declination) açısını derece cinsinden hesaplar.
+  /// Pozitif değer Doğu (E), negatif değer Batı (W) sapmasını gösterir.
+  /// True North = Magnetic Heading + Declination.
   static double manyetikSapmaHesapla(double enlem, double boylam) {
     final double clampedLat = enlem.clamp(-85.0, 85.0);
     final double theta = (90.0 - clampedLat) * math.pi / 180.0;
@@ -246,19 +313,30 @@ class NamazVeKonumServisi {
     final double ct = math.cos(theta);
     final double st = math.sin(theta).abs() < 1e-6 ? 1e-6 : math.sin(theta);
 
-    const double g10 = -29351.8, g11 = -1410.8, h11 = 4545.4;
-    const double g20 = -2556.6, g21 = 2951.1, h21 = -3133.6, g22 = 1649.3, h22 = -815.1;
-    const double g30 = 1361.0,
-        g31 = -2404.1,
-        h31 = -56.6,
+    // WMM2025 (2025.0 + 1.5 yıl seküler değişim ≈ 2026.5) Schmidt yarı-normalize Gauss katsayıları (nT)
+    const double g10 = -29350.0, g11 = -1410.3, h11 = 4545.5;
+    const double g20 = -2556.2, g21 = 2950.9, h21 = -3133.6, g22 = 1648.7, h22 = -815.1;
+    const double g30 = 1360.9,
+        g31 = -2404.2,
+        h31 = -56.9,
         g32 = 1243.8,
-        h32 = 237.5,
+        h32 = 237.6,
         g33 = 453.6,
         h33 = -549.5;
+    const double g40 = 895.0,
+        g41 = 799.5,
+        h41 = 281.9,
+        g42 = 55.7,
+        h42 = -158.4,
+        g43 = -281.1,
+        h43 = 199.7,
+        g44 = 12.7,
+        h44 = -349.8;
 
     final double c1 = math.cos(lambda), s1 = math.sin(lambda);
     final double c2 = math.cos(2 * lambda), s2 = math.sin(2 * lambda);
     final double c3 = math.cos(3 * lambda), s3 = math.sin(3 * lambda);
+    final double c4 = math.cos(4 * lambda), s4 = math.sin(4 * lambda);
 
     final double p11 = st;
     final double dp10 = -st;
@@ -282,7 +360,23 @@ class NamazVeKonumServisi {
     final double dp32 = 0.5 * sqrt15 * (2.0 * st * ct * ct - st * st * st);
     final double dp33 = 0.75 * sqrt10 * st * st * ct;
 
-    final double bx = -(g10 * dp10 +
+    const double sqrt5 = 2.23606797749979;
+    const double sqrt70 = 8.366600265340756;
+    const double sqrt35 = 5.916079783099616;
+    final double dp40 = -2.5 * st * ct * (7.0 * ct * ct - 3.0);
+    final double p41 = 0.25 * sqrt10 * st * ct * (7.0 * ct * ct - 3.0);
+    final double dp41 =
+        0.25 * sqrt10 * ((ct * ct - st * st) * (7.0 * ct * ct - 3.0) - 14.0 * st * st * ct * ct);
+    final double p42 = 0.25 * sqrt5 * st * st * (7.0 * ct * ct - 1.0);
+    final double dp42 =
+        0.25 * sqrt5 * (2.0 * st * ct * (7.0 * ct * ct - 1.0) - 14.0 * st * st * st * ct);
+    final double p43 = 0.25 * sqrt70 * st * st * st * ct;
+    final double dp43 = 0.25 * sqrt70 * (3.0 * st * st * ct * ct - st * st * st * st);
+    final double p44 = (sqrt35 / 8.0) * st * st * st * st;
+    final double dp44 = (sqrt35 / 2.0) * st * st * st * ct;
+
+    // Kuzey bileşeni X = +(1/r) * ∂V/∂θ (dipol için g10 * (-sin θ) > 0 → Kuzey pozitif)
+    final double bx = g10 * dp10 +
         (g11 * c1 + h11 * s1) * dp11 +
         g20 * dp20 +
         (g21 * c1 + h21 * s1) * dp21 +
@@ -290,17 +384,112 @@ class NamazVeKonumServisi {
         g30 * dp30 +
         (g31 * c1 + h31 * s1) * dp31 +
         (g32 * c2 + h32 * s2) * dp32 +
-        (g33 * c3 + h33 * s3) * dp33);
+        (g33 * c3 + h33 * s3) * dp33 +
+        g40 * dp40 +
+        (g41 * c1 + h41 * s1) * dp41 +
+        (g42 * c2 + h42 * s2) * dp42 +
+        (g43 * c3 + h43 * s3) * dp43 +
+        (g44 * c4 + h44 * s4) * dp44;
 
+    // Doğu bileşeni Y = -(1/(r*sin θ)) * ∂V/∂λ
     final double by = (1.0 / st) *
         (1.0 * (g11 * s1 - h11 * c1) * p11 +
             1.0 * (g21 * s1 - h21 * c1) * p21 +
             2.0 * (g22 * s2 - h22 * c2) * p22 +
             1.0 * (g31 * s1 - h31 * c1) * p31 +
             2.0 * (g32 * s2 - h32 * c2) * p32 +
-            3.0 * (g33 * s3 - h33 * c3) * p33);
+            3.0 * (g33 * s3 - h33 * c3) * p33 +
+            1.0 * (g41 * s1 - h41 * c1) * p41 +
+            2.0 * (g42 * s2 - h42 * c2) * p42 +
+            3.0 * (g43 * s3 - h43 * c3) * p43 +
+            4.0 * (g44 * s4 - h44 * c4) * p44);
 
     return math.atan2(by, bx) * 180.0 / math.pi;
+  }
+
+  /// Manyetometresi olmayan cihazlarda Sabit Kadran modunda Güneş yönüyle teyit için
+  /// verilen konum ve zamandaki Güneş azimut (0°-360° Kuzey'den saat yönünde) ve yükseklik açısını hesaplar.
+  static ({double azimutDerece, double yukseklikDerece}) gunesKonumuHesapla(
+    double enlem,
+    double boylam,
+    DateTime zaman,
+  ) {
+    final utc = zaman.toUtc();
+    final dayOfYear = utc.difference(DateTime.utc(utc.year, 1, 1)).inDays + 1;
+    final double gamma = 2.0 *
+        math.pi /
+        365.0 *
+        (dayOfYear - 1 + (utc.hour - 12.0 + utc.minute / 60.0) / 24.0);
+
+    final double eqTime = 229.18 *
+        (0.000075 +
+            0.001868 * math.cos(gamma) -
+            0.032077 * math.sin(gamma) -
+            0.014615 * math.cos(2 * gamma) -
+            0.040849 * math.sin(2 * gamma));
+
+    final double decl = 0.006918 -
+        0.399912 * math.cos(gamma) +
+        0.070257 * math.sin(gamma) -
+        0.006758 * math.cos(2 * gamma) +
+        0.000907 * math.sin(2 * gamma) -
+        0.002697 * math.cos(3 * gamma) +
+        0.00148 * math.sin(3 * gamma);
+
+    final double utcDakika = utc.hour * 60.0 + utc.minute + utc.second / 60.0;
+    final double trueSolarTime = (utcDakika + eqTime + 4.0 * boylam) % 1440.0;
+    final double hourAngleDeg = (trueSolarTime / 4.0) - 180.0;
+    final double hourAngleRad = hourAngleDeg * math.pi / 180.0;
+    final double latRad = enlem * math.pi / 180.0;
+
+    final double cosZenith = (math.sin(latRad) * math.sin(decl) +
+            math.cos(latRad) * math.cos(decl) * math.cos(hourAngleRad))
+        .clamp(-1.0, 1.0);
+    final double zenithRad = math.acos(cosZenith);
+    final double elevationDeg = 90.0 - (zenithRad * 180.0 / math.pi);
+
+    final double sinAz = -math.sin(hourAngleRad) * math.cos(decl);
+    final double cosAz = math.cos(latRad) * math.sin(decl) -
+        math.sin(latRad) * math.cos(decl) * math.cos(hourAngleRad);
+    final double azimutDeg = (math.atan2(sinAz, cosAz) * 180.0 / math.pi + 360.0) % 360.0;
+    return (azimutDerece: azimutDeg, yukseklikDerece: elevationDeg);
+  }
+
+  /// Kullanıcının konumundan Kâbe'ye (21.4225, 39.8262) büyük daire (great-circle) ara koordinatlarını üretir.
+  static List<({double lat, double lon})> kabeRotaNoktalariHesapla(
+    double enlem,
+    double boylam, {
+    int adim = 28,
+  }) {
+    final double lat1 = enlem * math.pi / 180.0;
+    final double lon1 = boylam * math.pi / 180.0;
+    final double lat2 = kabeEnlem * math.pi / 180.0;
+    final double lon2 = kabeBoylam * math.pi / 180.0;
+
+    final double dLat = lat2 - lat1;
+    final double dLon = lon2 - lon1;
+    final double a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1) * math.cos(lat2) * math.sin(dLon / 2) * math.sin(dLon / 2);
+    final double delta = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a));
+
+    if (delta < 1e-6) {
+      return [(lat: enlem, lon: boylam), (lat: kabeEnlem, lon: kabeBoylam)];
+    }
+
+    final List<({double lat, double lon})> noktalar = [];
+    final double sinDelta = math.sin(delta);
+    for (int i = 0; i <= adim; i++) {
+      final double f = i / adim;
+      final double A = math.sin((1.0 - f) * delta) / sinDelta;
+      final double B = math.sin(f * delta) / sinDelta;
+      final double x = A * math.cos(lat1) * math.cos(lon1) + B * math.cos(lat2) * math.cos(lon2);
+      final double y = A * math.cos(lat1) * math.sin(lon1) + B * math.cos(lat2) * math.sin(lon2);
+      final double z = A * math.sin(lat1) + B * math.sin(lat2);
+      final double latI = math.atan2(z, math.sqrt(x * x + y * y)) * 180.0 / math.pi;
+      final double lonI = math.atan2(y, x) * 180.0 / math.pi;
+      noktalar.add((lat: latI, lon: lonI));
+    }
+    return noktalar;
   }
 
   /// Açıyı (0°-360°) 8 ana/ara yön kısaltmasına çevirir (örn: GD, SE)
@@ -415,15 +604,30 @@ class NamazVeKonumServisi {
     };
   }
 
+  static String? _emushafTarihiIsoyaCevir(String? kisaTarih) {
+    if (kisaTarih == null || kisaTarih.trim().isEmpty) return null;
+    final p = kisaTarih.trim().split('.');
+    if (p.length != 3) return null;
+    final gun = p[0].padLeft(2, '0');
+    final ay = p[1].padLeft(2, '0');
+    final yil = p[2].padLeft(4, '0');
+    return '$yil-$ay-$gun';
+  }
+
   /// T.C. Diyanet İşleri Başkanlığı Resmi API (ezanvakti.emushaf.net) üzerinden
-  /// 1 dakika bile sapma olmadan birebir resmi Diyanet takvimini çeker (varsa).
-  static Future<Map<String, String>?> _resmiDiyanetEmushafVakitleriniDene(
+  /// 1 dakika bile sapma olmadan birebir resmi Diyanet takvimini (bugün + yarın + 30 günlük takvim) çeker.
+  static Future<({Map<String, String> bugun, Map<String, Map<String, String>> takvim})?>
+      _resmiDiyanetEmushafVakitleriniDene(
     String konumAdi,
     DateTime simdi,
   ) async {
     try {
       // konumAdi genelde "İstanbul / Üsküdar" veya "Konya / Selçuklu" formatındadır
-      final parcalar = konumAdi.split(RegExp(r'[/,\-()]')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      final parcalar = konumAdi
+          .split(RegExp(r'[/,\-()]'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
       if (parcalar.isEmpty) return null;
 
       final ilAdiNorm = _normTr(parcalar.first);
@@ -470,12 +674,14 @@ class NamazVeKonumServisi {
         }
       }
 
-      final hedefIlceId = secilenIlceId ?? merkezIlceId ?? (ilceList.isNotEmpty ? (ilceList.first as Map)['IlceID']?.toString() : null);
+      final hedefIlceId = secilenIlceId ??
+          merkezIlceId ??
+          (ilceList.isNotEmpty ? (ilceList.first as Map)['IlceID']?.toString() : null);
       if (hedefIlceId == null) return null;
 
       final vakitResp = await http
           .get(Uri.parse('https://ezanvakti.emushaf.net/vakitler/$hedefIlceId'))
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 5));
       if (vakitResp.statusCode != 200) return null;
 
       final vakitList = jsonDecode(vakitResp.body) as List<dynamic>;
@@ -483,32 +689,92 @@ class NamazVeKonumServisi {
           '${simdi.day.toString().padLeft(2, '0')}.${simdi.month.toString().padLeft(2, '0')}.${simdi.year}';
 
       Map<String, dynamic>? bugunObj;
+      final Map<String, Map<String, String>> takvim = {};
       for (final v in vakitList) {
         final vm = v as Map<String, dynamic>;
-        if (vm['MiladiTarihKisa']?.toString() == bugunStr) {
+        final kisa = vm['MiladiTarihKisa']?.toString();
+        final iso = _emushafTarihiIsoyaCevir(kisa);
+        if (iso != null) {
+          takvim[iso] = {
+            'imsak': _saatTemizle(vm['Imsak']?.toString()),
+            'gunes': _saatTemizle(vm['Gunes']?.toString()),
+            'ogle': _saatTemizle(vm['Ogle']?.toString()),
+            'ikindi': _saatTemizle(vm['Ikindi']?.toString()),
+            'aksam': _saatTemizle(vm['Aksam']?.toString()),
+            'yatsi': _saatTemizle(vm['Yatsi']?.toString()),
+          };
+        }
+        if (kisa == bugunStr) {
           bugunObj = vm;
-          break;
         }
       }
       bugunObj ??= vakitList.isNotEmpty ? (vakitList.first as Map<String, dynamic>) : null;
       if (bugunObj == null) return null;
 
-      return {
-        'imsak': _saatTemizle(bugunObj['Imsak']?.toString()),
-        'gunes': _saatTemizle(bugunObj['Gunes']?.toString()),
-        'ogle': _saatTemizle(bugunObj['Ogle']?.toString()),
-        'ikindi': _saatTemizle(bugunObj['Ikindi']?.toString()),
-        'aksam': _saatTemizle(bugunObj['Aksam']?.toString()),
-        'yatsi': _saatTemizle(bugunObj['Yatsi']?.toString()),
-        'hicri': bugunObj['HicriTarihUzun']?.toString() ?? '',
-      };
+      return (
+        bugun: {
+          'imsak': _saatTemizle(bugunObj['Imsak']?.toString()),
+          'gunes': _saatTemizle(bugunObj['Gunes']?.toString()),
+          'ogle': _saatTemizle(bugunObj['Ogle']?.toString()),
+          'ikindi': _saatTemizle(bugunObj['Ikindi']?.toString()),
+          'aksam': _saatTemizle(bugunObj['Aksam']?.toString()),
+          'yatsi': _saatTemizle(bugunObj['Yatsi']?.toString()),
+          'hicri': bugunObj['HicriTarihUzun']?.toString() ?? '',
+        },
+        takvim: takvim,
+      );
     } catch (_) {
       return null;
     }
   }
 
-  /// Koordinatlara göre T.C. Diyanet İşleri Başkanlığı (Aladhan API method=13 + Resmi Diyanet)
-  /// sıfır dakika sapmalı canlı namaz vakitlerini çeker.
+  static Future<Map<String, Map<String, String>>> _aladhanCokGunlukTakvimGetir(
+    double enlem,
+    double boylam,
+    DateTime simdi,
+  ) async {
+    final Map<String, Map<String, String>> takvim = {};
+    final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1);
+    final aylar = <(int, int)>{(simdi.year, simdi.month), (yarin.year, yarin.month)};
+
+    for (final (yil, ay) in aylar) {
+      try {
+        final resp = await http
+            .get(
+              Uri.parse(
+                'https://api.aladhan.com/v1/calendar/$yil/$ay?latitude=$enlem&longitude=$boylam&method=13&school=0',
+              ),
+            )
+            .timeout(const Duration(seconds: 7));
+        if (resp.statusCode != 200) continue;
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        final dataList = decoded['data'];
+        if (dataList is! List) continue;
+        for (final item in dataList) {
+          if (item is! Map<String, dynamic>) continue;
+          final timings = item['timings'] as Map<String, dynamic>?;
+          final greg = (item['date'] as Map<String, dynamic>?)?['gregorian'] as Map<String, dynamic>?;
+          final ddMmYyyy = greg?['date']?.toString();
+          if (timings == null || ddMmYyyy == null) continue;
+          final p = ddMmYyyy.split('-');
+          if (p.length != 3) continue;
+          final iso = '${p[2].padLeft(4, '0')}-${p[1].padLeft(2, '0')}-${p[0].padLeft(2, '0')}';
+          takvim[iso] = {
+            'imsak': _saatTemizle(timings['Fajr']?.toString()),
+            'gunes': _saatTemizle(timings['Sunrise']?.toString()),
+            'ogle': _saatTemizle(timings['Dhuhr']?.toString()),
+            'ikindi': _saatTemizle(timings['Asr']?.toString()),
+            'aksam': _saatTemizle(timings['Maghrib']?.toString()),
+            'yatsi': _saatTemizle(timings['Isha']?.toString()),
+          };
+        }
+      } catch (_) {}
+    }
+    return takvim;
+  }
+
+  /// Koordinatlara göre T.C. Diyanet İşleri Başkanlığı (Resmi Diyanet + Aladhan API method=13)
+  /// sıfır dakika sapmalı canlı namaz vakitlerini ve çok günlük (bugün + yarın + aylık) takvimi çeker.
   static Future<CanliNamazVakitleriModel> koordinatlaVakitleriGetir({
     required double enlem,
     required double boylam,
@@ -516,6 +782,9 @@ class NamazVeKonumServisi {
     bool gpsKaynakliMi = false,
   }) async {
     final simdi = DateTime.now();
+    final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1);
+    final bugunIso = CanliNamazVakitleriModel.isoTarihAnahtari(simdi);
+    final yarinIso = CanliNamazVakitleriModel.isoTarihAnahtari(yarin);
     final miladi = _miladiTarihOlustur(simdi);
     final tarihStr =
         '${simdi.day.toString().padLeft(2, '0')}-${simdi.month.toString().padLeft(2, '0')}-${simdi.year}';
@@ -525,9 +794,9 @@ class NamazVeKonumServisi {
         ? enYakinIlIlceBul(enlem, boylam)
         : konumAdi;
 
-    // 1. Önce doğrudan Resmi Diyanet (emushaf) tablosunu ve Aladhan API method=13'ü paralel sorgula
+    // 1. Resmi Diyanet (emushaf 30 günlük), Aladhan günlük ve Aladhan aylık takvimi paralel sorgula
     try {
-      final results = await Future.wait([
+      final results = await Future.wait<dynamic>([
         _resmiDiyanetEmushafVakitleriniDene(temizKonumAdi, simdi),
         http
             .get(
@@ -535,19 +804,35 @@ class NamazVeKonumServisi {
                 'https://api.aladhan.com/v1/timings/$tarihStr?latitude=$enlem&longitude=$boylam&method=13&school=0',
               ),
             )
-            .timeout(const Duration(seconds: 8)),
+            .timeout(const Duration(seconds: 8))
+            .then<http.Response?>((r) => r)
+            .catchError((_) => null),
+        _aladhanCokGunlukTakvimGetir(enlem, boylam, simdi),
       ]);
 
-      final resmiDiyanet = results[0] as Map<String, String>?;
-      final resp = results[1] as http.Response;
+      final resmiSonuc =
+          results[0] as ({Map<String, String> bugun, Map<String, Map<String, String>> takvim})?;
+      final resmiDiyanet = resmiSonuc?.bugun;
+      final resp = results[1] as http.Response?;
+      final aladhanTakvim = (results[2] as Map<String, Map<String, String>>?) ?? {};
 
-      if (resp.statusCode == 200) {
+      // Önce Aladhan çok günlük takvimini yerleştir, üzerine varsa Resmi Diyanet 30 günlük takvimini yaz
+      final Map<String, Map<String, String>> birlesikTakvim = {
+        ...aladhanTakvim,
+        ...?resmiSonuc?.takvim,
+      };
+
+      Map<String, dynamic>? timings;
+      Map<String, dynamic>? hijriObj;
+      if (resp != null && resp.statusCode == 200) {
         final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
         final data = decoded['data'] as Map<String, dynamic>;
-        final timings = data['timings'] as Map<String, dynamic>;
+        timings = data['timings'] as Map<String, dynamic>?;
         final dateObj = data['date'] as Map<String, dynamic>?;
-        final hijriObj = dateObj?['hijri'] as Map<String, dynamic>?;
+        hijriObj = dateObj?['hijri'] as Map<String, dynamic>?;
+      }
 
+      if (resmiDiyanet != null || timings != null) {
         String hicriTr = resmiDiyanet?['hicri']?.isNotEmpty == true
             ? resmiDiyanet!['hicri']!
             : 'Hicrî Takvim';
@@ -570,33 +855,52 @@ class NamazVeKonumServisi {
           hicriAr = '$hGun $hAyAr $hYil هـ';
         }
 
-        // Resmi Diyanet emushaf verisi geldiyse dakikası dakikasına onu baz al,
-        // gelmediyse (veya büyükşehir merkez dışı özel ilçeyse) Aladhan method=13 (Resmi Diyanet standardı ve temkin süreleri) kullan.
-        // Ancak eğer kullanıcının seçtiği ilçe koordinatı merkeze 15 km'den uzaksa Aladhan method=13 ilçe koordinatına özel vakti verir!
-        final bool ilceOzelKoordinatMi = resmiDiyanet == null;
+        final String imsak =
+            resmiDiyanet?['imsak'] ?? _saatTemizle(timings?['Fajr']?.toString());
+        final String gunes =
+            resmiDiyanet?['gunes'] ?? _saatTemizle(timings?['Sunrise']?.toString());
+        final String ogle =
+            resmiDiyanet?['ogle'] ?? _saatTemizle(timings?['Dhuhr']?.toString());
+        final String ikindi =
+            resmiDiyanet?['ikindi'] ?? _saatTemizle(timings?['Asr']?.toString());
+        final String aksam =
+            resmiDiyanet?['aksam'] ?? _saatTemizle(timings?['Maghrib']?.toString());
+        final String yatsi =
+            resmiDiyanet?['yatsi'] ?? _saatTemizle(timings?['Isha']?.toString());
+
+        final bugunMap = {
+          'imsak': imsak,
+          'gunes': gunes,
+          'ogle': ogle,
+          'ikindi': ikindi,
+          'aksam': aksam,
+          'yatsi': yatsi,
+        };
+        birlesikTakvim[bugunIso] = bugunMap;
+        birlesikTakvim.putIfAbsent(yarinIso, () => Map<String, String>.from(bugunMap));
+
+        // Sadece bugünden itibaren önümüzdeki 30 günü sakla (hafıza temizliği)
+        final Map<String, Map<String, String>> temizTakvim = {};
+        final bugunBas = DateTime(simdi.year, simdi.month, simdi.day);
+        for (int i = 0; i < 32; i++) {
+          final key = CanliNamazVakitleriModel.isoTarihAnahtari(
+            DateTime(bugunBas.year, bugunBas.month, bugunBas.day + i),
+          );
+          if (birlesikTakvim.containsKey(key)) {
+            temizTakvim[key] = birlesikTakvim[key]!;
+          }
+        }
 
         final sonucModel = CanliNamazVakitleriModel(
           konumAdi: temizKonumAdi,
           enlem: enlem,
           boylam: boylam,
-          imsak: ilceOzelKoordinatMi
-              ? _saatTemizle(timings['Fajr']?.toString())
-              : (resmiDiyanet['imsak'] ?? _saatTemizle(timings['Fajr']?.toString())),
-          gunes: ilceOzelKoordinatMi
-              ? _saatTemizle(timings['Sunrise']?.toString())
-              : (resmiDiyanet['gunes'] ?? _saatTemizle(timings['Sunrise']?.toString())),
-          ogle: ilceOzelKoordinatMi
-              ? _saatTemizle(timings['Dhuhr']?.toString())
-              : (resmiDiyanet['ogle'] ?? _saatTemizle(timings['Dhuhr']?.toString())),
-          ikindi: ilceOzelKoordinatMi
-              ? _saatTemizle(timings['Asr']?.toString())
-              : (resmiDiyanet['ikindi'] ?? _saatTemizle(timings['Asr']?.toString())),
-          aksam: ilceOzelKoordinatMi
-              ? _saatTemizle(timings['Maghrib']?.toString())
-              : (resmiDiyanet['aksam'] ?? _saatTemizle(timings['Maghrib']?.toString())),
-          yatsi: ilceOzelKoordinatMi
-              ? _saatTemizle(timings['Isha']?.toString())
-              : (resmiDiyanet['yatsi'] ?? _saatTemizle(timings['Isha']?.toString())),
+          imsak: imsak,
+          gunes: gunes,
+          ogle: ogle,
+          ikindi: ikindi,
+          aksam: aksam,
+          yatsi: yatsi,
           hicriTarihTr: hicriTr,
           hicriTarihEn: hicriEn,
           hicriTarihAr: hicriAr,
@@ -606,6 +910,8 @@ class NamazVeKonumServisi {
           kibleAcisiDerece: kibleAcisiHesapla(enlem, boylam),
           kabeMesafeKm: kabeMesafeHesaplaKm(enlem, boylam),
           gpsKaynakliMi: gpsKaynakliMi,
+          tarihIso: bugunIso,
+          gunlukVakitTakvimi: temizTakvim,
         );
         vakitleriHafizayaKaydet(sonucModel);
         return sonucModel;
@@ -614,16 +920,17 @@ class NamazVeKonumServisi {
 
     final kayitli = hafizadakiSonVakitleriGetir();
     if (kayitli != null) {
+      final bugunVakit = kayitli.tarihIcinVakitler(simdi);
       return CanliNamazVakitleriModel(
         konumAdi: temizKonumAdi,
         enlem: enlem,
         boylam: boylam,
-        imsak: kayitli.imsak,
-        gunes: kayitli.gunes,
-        ogle: kayitli.ogle,
-        ikindi: kayitli.ikindi,
-        aksam: kayitli.aksam,
-        yatsi: kayitli.yatsi,
+        imsak: bugunVakit['imsak'] ?? kayitli.imsak,
+        gunes: bugunVakit['gunes'] ?? kayitli.gunes,
+        ogle: bugunVakit['ogle'] ?? kayitli.ogle,
+        ikindi: bugunVakit['ikindi'] ?? kayitli.ikindi,
+        aksam: bugunVakit['aksam'] ?? kayitli.aksam,
+        yatsi: bugunVakit['yatsi'] ?? kayitli.yatsi,
         hicriTarihTr: kayitli.hicriTarihTr,
         hicriTarihEn: kayitli.hicriTarihEn,
         hicriTarihAr: kayitli.hicriTarihAr,
@@ -633,6 +940,8 @@ class NamazVeKonumServisi {
         kibleAcisiDerece: kibleAcisiHesapla(enlem, boylam),
         kabeMesafeKm: kabeMesafeHesaplaKm(enlem, boylam),
         gpsKaynakliMi: gpsKaynakliMi,
+        tarihIso: bugunIso,
+        gunlukVakitTakvimi: kayitli.gunlukVakitTakvimi,
       );
     }
 
@@ -655,6 +964,7 @@ class NamazVeKonumServisi {
       kibleAcisiDerece: kibleAcisiHesapla(enlem, boylam),
       kabeMesafeKm: kabeMesafeHesaplaKm(enlem, boylam),
       gpsKaynakliMi: gpsKaynakliMi,
+      tarihIso: bugunIso,
     );
   }
 

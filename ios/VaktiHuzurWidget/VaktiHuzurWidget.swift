@@ -218,6 +218,8 @@ struct VaktiHuzurEntry: TimelineEntry {
     let hicriTarih: String
     let siradakiVakit: String
     let siradakiVakitKisa: String
+    let siradakiVakitSaat: String
+    let mevcutVakitEtiket: String
     let kalanSure: String
     let imsak: String
     let gunes: String
@@ -275,10 +277,10 @@ struct VaktiHuzurProvider: TimelineProvider {
         var gecisTarihleri: [Date] = [simdi]
 
         let bugunBas = takvim.startOfDay(for: simdi)
-        if let yarinGeceYarisi = takvim.date(byAdding: .day, value: 1, to: bugunBas)?.addingTimeInterval(1) {
+        if let yarinGeceYarisi = takvim.date(byAdding: .day, value: 1, to: bugunBas)?.addingTimeInterval(60) {
             gecisTarihleri.append(yarinGeceYarisi)
         }
-        if let oburGunGeceYarisi = takvim.date(byAdding: .day, value: 2, to: bugunBas)?.addingTimeInterval(1) {
+        if let oburGunGeceYarisi = takvim.date(byAdding: .day, value: 2, to: bugunBas)?.addingTimeInterval(60) {
             gecisTarihleri.append(oburGunGeceYarisi)
         }
 
@@ -328,21 +330,72 @@ struct VaktiHuzurProvider: TimelineProvider {
         return (max(0, min(23, h)), max(0, min(59, m)))
     }
 
+    private func isoTarihAnahtari(_ date: Date) -> String {
+        let comp = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comp.year ?? 2026, comp.month ?? 1, comp.day ?? 1)
+    }
+
+    private func gununVakitleriniOku(
+        for targetDate: Date,
+        rawJson: String,
+        yarinIso: String,
+        yarinVarsayilan: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String),
+        varsayilan: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)
+    ) -> (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String) {
+        let key = isoTarihAnahtari(targetDate)
+        if !rawJson.isEmpty,
+           let data = rawJson.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let gunObj = root[key] as? [String: Any] {
+            let im = temizMetin(gunObj["imsak"] as? String ?? "")
+            let ya = temizMetin(gunObj["yatsi"] as? String ?? "")
+            if !im.isEmpty && !ya.isEmpty {
+                let gu = temizMetin(gunObj["gunes"] as? String ?? "")
+                let og = temizMetin(gunObj["ogle"] as? String ?? "")
+                let ik = temizMetin(gunObj["ikindi"] as? String ?? "")
+                let ak = temizMetin(gunObj["aksam"] as? String ?? "")
+                return (
+                    im,
+                    gu.isEmpty ? varsayilan.gunes : gu,
+                    og.isEmpty ? varsayilan.ogle : og,
+                    ik.isEmpty ? varsayilan.ikindi : ik,
+                    ak.isEmpty ? varsayilan.aksam : ak,
+                    ya
+                )
+            }
+        }
+        if !yarinIso.isEmpty && yarinIso == key && !yarinVarsayilan.imsak.isEmpty {
+            return yarinVarsayilan
+        }
+        return varsayilan
+    }
+
     private func hesaplaSiradakiVakit(
         refDate: Date,
         dil: String,
-        vakitler: [(ad: String, saat: String)]
-    ) -> (baslik: String, kisaAd: String, hedefTarih: Date, kalanMetin: String) {
+        vakitler: [(ad: String, saat: String)],
+        yarinImsakSaat: String
+    ) -> (baslik: String, kisaAd: String, saat: String, mevcutEtiket: String, hedefTarih: Date, kalanMetin: String) {
         let takvim = Calendar.current
         let onEk: String
+        let suAnOnEk: String
         switch dil.uppercased() {
-        case "EN": onEk = "Next:"
-        case "DE": onEk = "Nächstes:"
-        case "FR": onEk = "Suivante :"
-        default: onEk = "Sıradaki:"
+        case "EN":
+            onEk = "Next:"
+            suAnOnEk = "Now:"
+        case "DE":
+            onEk = "Nächstes:"
+            suAnOnEk = "Aktuell:"
+        case "FR":
+            onEk = "Suivante :"
+            suAnOnEk = "Actuel :"
+        default:
+            onEk = "Sıradaki:"
+            suAnOnEk = "Şu an:"
         }
 
-        for v in vakitler {
+        for i in 0..<vakitler.count {
+            let v = vakitler[i]
             if let (h, m) = saatDakikaParcala(v.saat),
                let aday = takvim.date(bySettingHour: h, minute: m, second: 0, of: refDate),
                aday > refDate {
@@ -350,21 +403,24 @@ struct VaktiHuzurProvider: TimelineProvider {
                 let saatFark = farkSn / 3600
                 let dkFark = (farkSn % 3600) / 60
                 let kalanStr = String(format: "%02ds %02ddk", saatFark, dkFark)
-                return ("\(onEk) \(v.ad)", v.ad, aday, kalanStr)
+                let mevcutAd = i == 0 ? (vakitler.last?.ad ?? "Yatsı") : vakitler[i - 1].ad
+                return ("\(onEk) \(v.ad)", v.ad, v.saat, "\(suAnOnEk) \(mevcutAd)", aday, kalanStr)
             }
         }
 
-        // Tüm vakitler geçtiyse yarının İmsak vakti
+        // Tüm vakitler geçtiyse yarının GERÇEK İmsak vakti
         let ilk = vakitler.first ?? ("İmsak", "05:48")
+        let gercekYarinImsak = yarinImsakSaat.isEmpty ? ilk.saat : yarinImsakSaat
         let yarin = takvim.date(byAdding: .day, value: 1, to: refDate) ?? refDate.addingTimeInterval(86400)
-        let (ih, im) = saatDakikaParcala(ilk.saat) ?? (5, 48)
+        let (ih, im) = saatDakikaParcala(gercekYarinImsak) ?? (5, 48)
         let hedef = takvim.date(bySettingHour: ih, minute: im, second: 0, of: yarin)
             ?? refDate.addingTimeInterval(3600)
         let farkSn = max(60, Int(hedef.timeIntervalSince(refDate)))
         let saatFark = farkSn / 3600
         let dkFark = (farkSn % 3600) / 60
         let kalanStr = String(format: "%02ds %02ddk", saatFark, dkFark)
-        return ("\(onEk) \(ilk.ad)", ilk.ad, hedef, kalanStr)
+        let sonAd = vakitler.last?.ad ?? "Yatsı"
+        return ("\(onEk) \(ilk.ad)", ilk.ad, gercekYarinImsak, "\(suAnOnEk) \(sonAd)", hedef, kalanStr)
     }
 
     private func kayitliVeridenEntry(for entryDate: Date) -> VaktiHuzurEntry {
@@ -386,16 +442,58 @@ struct VaktiHuzurProvider: TimelineProvider {
             return temizMetin(varsayilan)
         }
 
+        func okuHam(_ anahtar: String) -> String {
+            if let v = groupDefaults?.string(forKey: anahtar), !v.isEmpty { return v }
+            if let v = stdDefaults.string(forKey: "flutter.\(anahtar)"), !v.isEmpty { return v }
+            if let v = stdDefaults.string(forKey: anahtar), !v.isEmpty { return v }
+            return ""
+        }
+
         let dil = oku("widget_dil", varsayilan: "TR")
         let offset = Int(oku("widget_offset", varsayilan: "0")) ?? 0
         let dayOfYear = Calendar.current.ordinality(of: .day, in: .year, for: entryDate) ?? 1
 
-        let imsak = oku("widget_imsak", varsayilan: "05:48")
-        let gunes = oku("widget_gunes", varsayilan: "07:14")
-        let ogle = oku("widget_ogle", varsayilan: "12:56")
-        let ikindi = oku("widget_ikindi", varsayilan: "15:52")
-        let aksam = oku("widget_aksam", varsayilan: "18:24")
-        let yatsi = oku("widget_yatsi", varsayilan: "19:44")
+        let varsayilanVakit = (
+            imsak: oku("widget_imsak", varsayilan: "05:48"),
+            gunes: oku("widget_gunes", varsayilan: "07:14"),
+            ogle: oku("widget_ogle", varsayilan: "12:56"),
+            ikindi: oku("widget_ikindi", varsayilan: "15:52"),
+            aksam: oku("widget_aksam", varsayilan: "18:24"),
+            yatsi: oku("widget_yatsi", varsayilan: "19:44")
+        )
+        let yarinVarsayilan = (
+            imsak: oku("widget_yarin_imsak", varsayilan: varsayilanVakit.imsak),
+            gunes: oku("widget_yarin_gunes", varsayilan: varsayilanVakit.gunes),
+            ogle: oku("widget_yarin_ogle", varsayilan: varsayilanVakit.ogle),
+            ikindi: oku("widget_yarin_ikindi", varsayilan: varsayilanVakit.ikindi),
+            aksam: oku("widget_yarin_aksam", varsayilan: varsayilanVakit.aksam),
+            yatsi: oku("widget_yarin_yatsi", varsayilan: varsayilanVakit.yatsi)
+        )
+        let yarinIso = oku("widget_yarin_tarih_iso", varsayilan: "")
+        let rawTakvimJson = okuHam("widget_gunluk_vakitler_json")
+
+        let gunVakit = gununVakitleriniOku(
+            for: entryDate,
+            rawJson: rawTakvimJson,
+            yarinIso: yarinIso,
+            yarinVarsayilan: yarinVarsayilan,
+            varsayilan: varsayilanVakit
+        )
+        let yarinDate = Calendar.current.date(byAdding: .day, value: 1, to: entryDate) ?? entryDate.addingTimeInterval(86400)
+        let ertesiGunVakit = gununVakitleriniOku(
+            for: yarinDate,
+            rawJson: rawTakvimJson,
+            yarinIso: yarinIso,
+            yarinVarsayilan: yarinVarsayilan,
+            varsayilan: yarinVarsayilan
+        )
+
+        let imsak = gunVakit.imsak
+        let gunes = gunVakit.gunes
+        let ogle = gunVakit.ogle
+        let ikindi = gunVakit.ikindi
+        let aksam = gunVakit.aksam
+        let yatsi = gunVakit.yatsi
 
         let etImsak = oku("widget_etiket_imsak", varsayilan: "İmsak")
         let etGunes = oku("widget_etiket_gunes", varsayilan: "Güneş")
@@ -413,7 +511,12 @@ struct VaktiHuzurProvider: TimelineProvider {
             (etYatsi, yatsi)
         ]
 
-        let canliSiradaki = hesaplaSiradakiVakit(refDate: entryDate, dil: dil, vakitler: vakitListesi)
+        let canliSiradaki = hesaplaSiradakiVakit(
+            refDate: entryDate,
+            dil: dil,
+            vakitler: vakitListesi,
+            yarinImsakSaat: ertesiGunVakit.imsak
+        )
 
         // Yılın gününe göre (dayOfYear % listeUzunlugu) her gece 00:00'da otomatik değişen Ayet ve Hadis
         let ayetIdx = abs(dayOfYear + offset) % kGunlukAyetHavuzu.count
@@ -459,6 +562,8 @@ struct VaktiHuzurProvider: TimelineProvider {
             hicriTarih: oku("widget_hicri_tarih", varsayilan: "Diyanet Namaz Vakitleri"),
             siradakiVakit: canliSiradaki.baslik,
             siradakiVakitKisa: canliSiradaki.kisaAd,
+            siradakiVakitSaat: canliSiradaki.saat,
+            mevcutVakitEtiket: canliSiradaki.mevcutEtiket,
             kalanSure: canliSiradaki.kalanMetin,
             imsak: imsak,
             gunes: gunes,
@@ -498,6 +603,8 @@ struct VaktiHuzurProvider: TimelineProvider {
             hicriTarih: "14 Cemâziyelevvel 1448",
             siradakiVakit: "Sıradaki: Akşam",
             siradakiVakitKisa: "Akşam",
+            siradakiVakitSaat: "18:24",
+            mevcutVakitEtiket: "Şu an: İkindi",
             kalanSure: "01s 24dk",
             imsak: "05:48",
             gunes: "07:14",
@@ -973,14 +1080,173 @@ struct VaktiHuzurZikirWidgetView: View {
     }
 }
 
+// ============================================================================
+// 6. KOMPAKT KARMA WİDGET (NAMAZ VAKTİ + GÜNÜN KISA AYETİ)
+// ============================================================================
+struct VaktiHuzurKarmaWidgetView: View {
+    var entry: VaktiHuzurProvider.Entry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(entry.konum) • \(entry.mevcutVakitEtiket)")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundColor(naneBeyaz)
+                        .lineLimit(1)
+                    Text("\(entry.siradakiVakitKisa) • \(entry.siradakiVakitSaat)")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundColor(yumusakAltin)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                canliGeriSayimMetni(entry)
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(vurguAltin.opacity(0.24))
+                    .cornerRadius(8)
+            }
+
+            Rectangle()
+                .fill(vurguAltin.opacity(0.28))
+                .frame(height: 1)
+
+            Text(entry.ayetMeal)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(2)
+
+            HStack {
+                Spacer()
+                Text(entry.ayetKaynak)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundColor(vurguAltin)
+                    .lineLimit(1)
+            }
+        }
+        .padding(12)
+        .vaktiHuzurWidgetArkaPlan()
+    }
+}
+
+// ============================================================================
+// 7. MİNİ KOMPAKT NAMAZ VAKTİ & GERİ SAYIM WİDGETI
+// ============================================================================
+struct VaktiHuzurMiniWidgetView: View {
+    var entry: VaktiHuzurProvider.Entry
+    @Environment(\.widgetFamily) var family
+
+    var body: some View {
+        if #available(iOSApplicationExtension 16.0, *) {
+            switch family {
+            case .accessoryInline:
+                Text("\(entry.siradakiVakitKisa) \(entry.siradakiVakitSaat) • \(Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true))")
+                    .vaktiHuzurKilitEkraniArkaPlan()
+            case .accessoryCircular:
+                VStack(spacing: 1) {
+                    Text(entry.siradakiVakitKisa)
+                        .font(.system(size: 9, weight: .bold))
+                        .lineLimit(1)
+                    canliGeriSayimMetni(entry)
+                        .font(.system(size: 10, weight: .heavy))
+                        .minimumScaleFactor(0.65)
+                }
+                .vaktiHuzurKilitEkraniArkaPlan()
+            case .accessoryRectangular:
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(entry.siradakiVakitKisa) • \(entry.siradakiVakitSaat)")
+                        .font(.system(size: 12, weight: .bold))
+                        .lineLimit(1)
+                    canliGeriSayimMetni(entry)
+                        .font(.system(size: 13.5, weight: .heavy))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .vaktiHuzurKilitEkraniArkaPlan()
+            default:
+                miniKareGorunum
+            }
+        } else {
+            miniKareGorunum
+        }
+    }
+
+    private var miniKareGorunum: some View {
+        VStack(spacing: 5) {
+            Text(entry.konum.components(separatedBy: "/").first?.trimmingCharacters(in: .whitespaces) ?? entry.konum)
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundColor(naneBeyaz)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Text("\(entry.siradakiVakitKisa) • \(entry.siradakiVakitSaat)")
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            canliGeriSayimMetni(entry)
+                .font(.system(size: 21, weight: .heavy))
+                .foregroundColor(vurguAltin)
+                .minimumScaleFactor(0.75)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Text(entry.mevcutVakitEtiket)
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundColor(yumusakAltin)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(vurguAltin.opacity(0.2))
+                .cornerRadius(6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(11)
+        .vaktiHuzurWidgetArkaPlan()
+    }
+}
+
 @main
 struct VaktiHuzurWidgetBundle: WidgetBundle {
     var body: some Widget {
         VaktiHuzurNamazWidget()
+        VaktiHuzurKarmaWidget()
+        VaktiHuzurMiniWidget()
         VaktiHuzurAyetWidget()
         VaktiHuzurHadisWidget()
         VaktiHuzurSiradakiWidget()
         VaktiHuzurZikirWidget()
+    }
+}
+
+struct VaktiHuzurKarmaWidget: Widget {
+    let kind: String = "VaktiHuzurKarmaWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: VaktiHuzurProvider()) { entry in
+            VaktiHuzurKarmaWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Vakt-i Beraat: Karma (Vakit + Ayet)")
+        .description("Üstte sıradaki namaz vakti ve canlı geri sayım, altta günün kısa ayetini tek kutuda gösterir.")
+        .supportedFamilies([.systemMedium, .systemSmall])
+        .vaktiHuzurKenarBosluksuz()
+    }
+}
+
+struct VaktiHuzurMiniWidget: Widget {
+    let kind: String = "VaktiHuzurMiniWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: VaktiHuzurProvider()) { entry in
+            VaktiHuzurMiniWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Vakt-i Beraat: Mini Vakit Sayacı")
+        .description("Ana ekranda az yer kaplayan sade namaz vakti ve canlı geri sayım widget’ı.")
+        .supportedFamilies(desteklenenAilelerMini())
+        .vaktiHuzurKenarBosluksuz()
+    }
+
+    private func desteklenenAilelerMini() -> [WidgetFamily] {
+        if #available(iOSApplicationExtension 16.0, *) {
+            return [.systemSmall, .accessoryRectangular, .accessoryInline, .accessoryCircular]
+        } else {
+            return [.systemSmall]
+        }
     }
 }
 

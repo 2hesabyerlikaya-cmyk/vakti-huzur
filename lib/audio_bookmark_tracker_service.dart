@@ -1299,6 +1299,31 @@ class CanliPusulaSensorServisi {
     return pusulaNativeTrueNorthMuBridge();
   }
 
+  /// Cihazda manyetometre (pusula donanımı) bulunup bulunmadığını döndürür.
+  static bool? sensorMevcutMu() {
+    return pusulaSensorMevcutMuBridge();
+  }
+
+  /// Manyetometre sensörünün eksik, bozuk, aşırı sapmalı veya sabit/donmuş olup olmadığını döndürür.
+  static bool sensorHataliVeyaSabitMi() {
+    return pusulaSensorHataliVeyaSabitMiBridge();
+  }
+
+  /// Sensör sağlık kodu: checking | ok | no_magnetometer | no_data | abnormal_field | stuck
+  static String sensorDurumKodu() {
+    return pusulaSensorDurumKoduBridge();
+  }
+
+  /// Android GeomagneticField üzerinden resmi tam derece manyetik sapma (declination) değerini alır.
+  static Future<double?> nativeManyetikSapmaAl(double lat, double lon) {
+    return nativeManyetikSapmaAlBridge(lat, lon);
+  }
+
+  /// Kıble ekranından çıkarken sensör dinleyicilerini temizce durdurur.
+  static void sensorleriDurdur() {
+    pusulaSensorleriniKapat();
+  }
+
   /// Cihazın masaya düz (yatay) konulup konulmadığını döndürür.
   static bool masaustuModundaMi() {
     return pusulaMasaustuModundaMiBridge();
@@ -1329,14 +1354,10 @@ class CanliPusulaSensorServisi {
     pusulaSensorIzniIsteBridge();
   }
 
-  /// Kıble tam hizalandığında (±2°) çift ve belirgin titreşim verir
+  /// Kıble tam hizalandığında (±3°) hafif ve net titreşim (HapticFeedback) verir
   static void kibleDogrulandiTitresim() {
-    HapticFeedback.heavyImpact();
-    cihazTitretBridge(90);
-    Future.delayed(const Duration(milliseconds: 160), () {
-      HapticFeedback.heavyImpact();
-      cihazTitretBridge(90);
-    });
+    HapticFeedback.mediumImpact();
+    cihazTitretBridge(40);
   }
 }
 

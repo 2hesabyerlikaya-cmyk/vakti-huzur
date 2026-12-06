@@ -23,6 +23,16 @@ double cihazPusulaAcisiOkuBridge() {
 
 bool pusulaNativeTrueNorthMuBridge() => false;
 
+bool? pusulaSensorMevcutMuBridge() => null;
+
+bool pusulaSensorHataliVeyaSabitMiBridge() => false;
+
+String pusulaSensorDurumKoduBridge() => 'ok';
+
+Future<double?> nativeManyetikSapmaAlBridge(double lat, double lon) async => null;
+
+void pusulaSensorleriniKapat() {}
+
 double pusulaManyetikAlanSiddetiOkuBridge() => 46.5;
 
 bool pusulaKalibrasyonGerekliMiBridge() => false;

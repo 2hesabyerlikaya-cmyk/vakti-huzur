@@ -153,20 +153,35 @@ import Photos
 
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
     self.compassEventSink = events
+    if !CLLocationManager.headingAvailable() {
+      events([
+        "sensorAvailable": false,
+        "reason": "no_magnetometer",
+        "heading": -1.0,
+        "isTrueNorth": false,
+        "magneticStrength": 0.0,
+        "needsCalibration": true,
+        "pitch": 0.0,
+        "roll": 0.0
+      ])
+      return nil
+    }
     if locationManager == nil {
       locationManager = CLLocationManager()
       locationManager?.delegate = self
       locationManager?.headingFilter = 0.5
+      locationManager?.desiredAccuracy = kCLLocationAccuracyHundredMeters
     }
     locationManager?.requestWhenInUseAuthorization()
-    if CLLocationManager.headingAvailable() {
-      locationManager?.startUpdatingHeading()
-    }
+    // True North (trueHeading) değerinin CoreLocation tarafından kesin hesaplanması için konum akışını da başlat
+    locationManager?.startUpdatingLocation()
+    locationManager?.startUpdatingHeading()
     return nil
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
     locationManager?.stopUpdatingHeading()
+    locationManager?.stopUpdatingLocation()
     compassEventSink = nil
     return nil
   }
@@ -175,6 +190,7 @@ import Photos
     guard let sink = compassEventSink else { return }
     let trueH = newHeading.trueHeading
     let magH = newHeading.magneticHeading
+    let hasValidHeading = trueH >= 0 || magH >= 0
     let heading = trueH >= 0 ? trueH : magH
     let accuracy = newHeading.headingAccuracy
 
@@ -186,8 +202,10 @@ import Photos
     let needsCal = accuracy < 0 || accuracy > 25
 
     let payload: [String: Any] = [
-      "heading": heading,
+      "sensorAvailable": true,
+      "heading": hasValidHeading ? heading : -1.0,
       "isTrueNorth": trueH >= 0,
+      "accuracy": accuracy,
       "magneticStrength": magStrength > 0 ? magStrength : 46.0,
       "needsCalibration": needsCal,
       "pitch": 0.0,

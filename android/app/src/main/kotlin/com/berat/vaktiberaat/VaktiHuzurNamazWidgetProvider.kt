@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.RemoteViews
@@ -56,25 +58,24 @@ class VaktiHuzurNamazWidgetProvider : HomeWidgetProvider() {
         appWidgetIds: IntArray,
         widgetData: SharedPreferences
     ) {
-        // Hedef namaz vaktinin timestamp'inden mevcut sistem saatini (System.currentTimeMillis()) çıkararak hesapla
+        // Sistem saatine göre kayıtlı çok günlük (bugün/yarın) vakit listesinden o anki & sıradaki vakti hesapla
         val siradakiBilgi = VaktiBeraatWidgetHelper.hesaplaSiradakiVakit(widgetData)
         val canliKalanMs = (siradakiBilgi.hedefEpochMs - System.currentTimeMillis()).coerceAtLeast(1000L)
 
-        // Vakit bitiş anı + Gece yarısı + 15 dk anti-drift RTC_WAKEUP alarmlarını planla
+        // Vakit bitiş anı + Gece 00:01 + 15 dk AlarmManager & WorkManager senkronizasyonlarını planla
         VaktiBeraatWidgetHelper.zamanlayicilariPlanla(context, siradakiBilgi.hedefEpochMs)
+
+        val bugunVakit = siradakiBilgi.gunlukVakitler
+        val renkAktif = Color.parseColor("#D9B650")
+        val renkNormal = Color.parseColor("#F2E2B6")
+        val renkEtiketAktif = Color.parseColor("#D9B650")
+        val renkEtiketNormal = Color.parseColor("#B7D4C5")
 
         for (widgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.vakti_huzur_namaz_widget)
 
             val konum = VaktiBeraatWidgetHelper.oku(widgetData, "widget_konum", "İstanbul")
             val hicri = VaktiBeraatWidgetHelper.oku(widgetData, "widget_hicri_tarih", "Diyanet Namaz Vakitleri")
-
-            val imsak = VaktiBeraatWidgetHelper.oku(widgetData, "widget_imsak", "05:48")
-            val gunes = VaktiBeraatWidgetHelper.oku(widgetData, "widget_gunes", "07:14")
-            val ogle = VaktiBeraatWidgetHelper.oku(widgetData, "widget_ogle", "12:56")
-            val ikindi = VaktiBeraatWidgetHelper.oku(widgetData, "widget_ikindi", "15:52")
-            val aksam = VaktiBeraatWidgetHelper.oku(widgetData, "widget_aksam", "18:24")
-            val yatsi = VaktiBeraatWidgetHelper.oku(widgetData, "widget_yatsi", "19:44")
 
             val etImsak = VaktiBeraatWidgetHelper.oku(widgetData, "widget_etiket_imsak", "İmsak")
             val etGunes = VaktiBeraatWidgetHelper.oku(widgetData, "widget_etiket_gunes", "Güneş")
@@ -86,7 +87,9 @@ class VaktiHuzurNamazWidgetProvider : HomeWidgetProvider() {
             views.setTextViewText(R.id.tv_widget_baslik, "Vakt-i Beraat • $konum")
             views.setTextViewText(R.id.tv_widget_hicri, hicri)
             views.setTextViewText(R.id.tv_siradaki_vakit, siradakiBilgi.baslik)
-            views.setChronometerCountDown(R.id.tv_kalan_sure, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                views.setChronometerCountDown(R.id.tv_kalan_sure, true)
+            }
             views.setChronometer(
                 R.id.tv_kalan_sure,
                 SystemClock.elapsedRealtime() + canliKalanMs,
@@ -101,12 +104,26 @@ class VaktiHuzurNamazWidgetProvider : HomeWidgetProvider() {
             views.setTextViewText(R.id.tv_etiket_aksam, etAksam)
             views.setTextViewText(R.id.tv_etiket_yatsi, etYatsi)
 
-            views.setTextViewText(R.id.tv_vakit_imsak, imsak)
-            views.setTextViewText(R.id.tv_vakit_gunes, gunes)
-            views.setTextViewText(R.id.tv_vakit_ogle, ogle)
-            views.setTextViewText(R.id.tv_vakit_ikindi, ikindi)
-            views.setTextViewText(R.id.tv_vakit_aksam, aksam)
-            views.setTextViewText(R.id.tv_vakit_yatsi, yatsi)
+            views.setTextViewText(R.id.tv_vakit_imsak, bugunVakit.imsak)
+            views.setTextViewText(R.id.tv_vakit_gunes, bugunVakit.gunes)
+            views.setTextViewText(R.id.tv_vakit_ogle, bugunVakit.ogle)
+            views.setTextViewText(R.id.tv_vakit_ikindi, bugunVakit.ikindi)
+            views.setTextViewText(R.id.tv_vakit_aksam, bugunVakit.aksam)
+            views.setTextViewText(R.id.tv_vakit_yatsi, bugunVakit.yatsi)
+
+            val aktifKey = siradakiBilgi.siradakiVakitKey
+            views.setTextColor(R.id.tv_etiket_imsak, if (aktifKey == "imsak") renkEtiketAktif else renkEtiketNormal)
+            views.setTextColor(R.id.tv_vakit_imsak, if (aktifKey == "imsak") renkAktif else renkNormal)
+            views.setTextColor(R.id.tv_etiket_gunes, if (aktifKey == "gunes") renkEtiketAktif else renkEtiketNormal)
+            views.setTextColor(R.id.tv_vakit_gunes, if (aktifKey == "gunes") renkAktif else renkNormal)
+            views.setTextColor(R.id.tv_etiket_ogle, if (aktifKey == "ogle") renkEtiketAktif else renkEtiketNormal)
+            views.setTextColor(R.id.tv_vakit_ogle, if (aktifKey == "ogle") renkAktif else renkNormal)
+            views.setTextColor(R.id.tv_etiket_ikindi, if (aktifKey == "ikindi") renkEtiketAktif else renkEtiketNormal)
+            views.setTextColor(R.id.tv_vakit_ikindi, if (aktifKey == "ikindi") renkAktif else renkNormal)
+            views.setTextColor(R.id.tv_etiket_aksam, if (aktifKey == "aksam") renkEtiketAktif else renkEtiketNormal)
+            views.setTextColor(R.id.tv_vakit_aksam, if (aktifKey == "aksam") renkAktif else renkNormal)
+            views.setTextColor(R.id.tv_etiket_yatsi, if (aktifKey == "yatsi") renkEtiketAktif else renkEtiketNormal)
+            views.setTextColor(R.id.tv_vakit_yatsi, if (aktifKey == "yatsi") renkAktif else renkNormal)
 
             val intent = Intent(context, MainActivity::class.java)
             val pendingIntent = PendingIntent.getActivity(

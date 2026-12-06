@@ -11,4 +11,10 @@
     <string name="widget_siradaki_desc">Sıradaki namaz vaktini ve kalan süreyi büyük harflerle canlı gösterir.</string>
     <string name="widget_zikir_title">Vakt-i Beraat: Günlük Zikir</string>
     <string name="widget_zikir_desc">Günün zikrini, anlamını ve zikirmatik sayacını ana ekranda canlı gösterir.</string>
+    <string name="widget_karma_title">Vakt-i Beraat: Karma (Vakit + Ayet)</string>
+    <string name="widget_karma_desc">Üstte sıradaki namaz vakti ve canlı geri sayım, altta günün kısa ayetini tek kutuda birleştirir.</string>
+    <string name="widget_mini_2x1_title">Vakt-i Beraat: Mini Vakit (2x1)</string>
+    <string name="widget_mini_2x1_desc">Ana ekranda tek satırda (2x1) sade namaz vakti ve canlı geri sayım gösterir.</string>
+    <string name="widget_mini_2x2_title">Vakt-i Beraat: Mini Vakit (2x2)</string>
+    <string name="widget_mini_2x2_desc">Kare (2x2) sade tasarımda sıradaki namaz vakti, vakit saati ve canlı geri sayım gösterir.</string>
 </resources>

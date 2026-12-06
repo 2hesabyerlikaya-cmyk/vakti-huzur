@@ -22,10 +22,11 @@
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
 
-# 3. Uygulama Ana Sınıfı ve Widget BroadcastReceiver Sınıflarını Koru
+# 3. Uygulama Ana Sınıfı, Widget BroadcastReceiver ve WorkManager Sınıflarını Koru
 -keep class com.berat.vaktiberaat.MainActivity { *; }
 -keep class com.berat.vaktiberaat.*WidgetProvider { *; }
 -keep class com.berat.vaktiberaat.*Receiver { *; }
+-keep class com.berat.vaktiberaat.*Worker { *; }
 -keep class com.berat.vaktiberaat.VaktiBeraatWidgetHelper { *; }
 -keep class es.antonborri.home_widget.** { *; }
 

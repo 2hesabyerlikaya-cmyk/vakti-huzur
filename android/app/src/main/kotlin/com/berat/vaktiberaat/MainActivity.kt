@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -52,7 +53,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private val ekranVeSaatAlicisi = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val ctx = context ?: applicationContext ?: return
-            VaktiBeraatWidgetHelper.tumSayacWidgetlariniSimdiYenile(ctx)
+            VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(ctx)
         }
     }
     private var aliciKayitli = false
@@ -115,6 +116,40 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                 eventSink = null
             }
         })
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.berat.vaktiberaat/native_compass"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasMagnetometer" -> {
+                    result.success(magSensor != null)
+                }
+
+                "getDeclination" -> {
+                    val lat = call.argument<Double>("lat")
+                    val lon = call.argument<Double>("lon")
+                    val alt = call.argument<Double>("alt") ?: 0.0
+                    if (lat == null || lon == null) {
+                        result.success(null)
+                    } else {
+                        try {
+                            val field = GeomagneticField(
+                                lat.toFloat(),
+                                lon.toFloat(),
+                                alt.toFloat(),
+                                System.currentTimeMillis()
+                            )
+                            result.success(field.declination.toDouble())
+                        } catch (_: Exception) {
+                            result.success(null)
+                        }
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -252,7 +287,33 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     }
 
     private fun startCompassListeners() {
-        val sm = sensorManager ?: return
+        val sm = sensorManager ?: run {
+            eventSink?.success(
+                mapOf(
+                    "sensorAvailable" to false,
+                    "reason" to "no_sensor_manager",
+                    "heading" to -1.0
+                )
+            )
+            return
+        }
+
+        // Eski/ekonomik Android cihazlarda manyetometre yoksa anında bildir (sahte/jüroskop açısı üretme!)
+        if (magSensor == null) {
+            eventSink?.success(
+                mapOf(
+                    "sensorAvailable" to false,
+                    "reason" to "no_magnetometer",
+                    "heading" to -1.0,
+                    "magneticStrength" to 0.0,
+                    "needsCalibration" to true
+                )
+            )
+            return
+        }
+
+        hasGravity = false
+        hasGeomagnetic = false
         magSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
 
         if (rotationVectorSensor != null) {
@@ -360,19 +421,40 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
         val orientation = FloatArray(3)
         SensorManager.getOrientation(adjustedMatrix, orientation)
-        var azimuthDeg = Math.toDegrees(orientation[0].toDouble())
-        azimuthDeg = (azimuthDeg + 360.0) % 360.0
-
         val pitchDeg = Math.toDegrees(orientation[1].toDouble())
         val rollDeg = Math.toDegrees(orientation[2].toDouble())
+
+        // Telefon dik tutulduğunda (|pitch| > 60°) gimbal-lock kaymasını önlemek için Z eksenini öne eşle
+        var azimuthDeg: Double
+        if (kotlin.math.abs(pitchDeg) > 60.0) {
+            val uprightMatrix = FloatArray(9)
+            val uprightOrientation = FloatArray(3)
+            if (SensorManager.remapCoordinateSystem(
+                    adjustedMatrix,
+                    SensorManager.AXIS_X,
+                    SensorManager.AXIS_Z,
+                    uprightMatrix
+                )
+            ) {
+                SensorManager.getOrientation(uprightMatrix, uprightOrientation)
+                azimuthDeg = Math.toDegrees(uprightOrientation[0].toDouble())
+            } else {
+                azimuthDeg = Math.toDegrees(orientation[0].toDouble())
+            }
+        } else {
+            azimuthDeg = Math.toDegrees(orientation[0].toDouble())
+        }
+        azimuthDeg = (azimuthDeg + 360.0) % 360.0
 
         val needCalibration = lastAccuracy == SensorManager.SENSOR_STATUS_UNRELIABLE ||
                 lastAccuracy == SensorManager.SENSOR_STATUS_ACCURACY_LOW ||
                 lastMagneticStrengthUt < 22.0 || lastMagneticStrengthUt > 68.0
 
         val payload = mapOf(
+            "sensorAvailable" to true,
             "heading" to azimuthDeg,
             "isTrueNorth" to false,
+            "accuracy" to lastAccuracy,
             "magneticStrength" to lastMagneticStrengthUt,
             "needsCalibration" to needCalibration,
             "pitch" to pitchDeg,

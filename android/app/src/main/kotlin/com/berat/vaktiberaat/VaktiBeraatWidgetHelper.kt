@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import es.antonborri.home_widget.HomeWidgetPlugin
+import org.json.JSONObject
 import java.util.Calendar
 import kotlin.math.abs
 
@@ -39,8 +40,23 @@ data class GunlukMetin(
     }
 }
 
+data class GunlukVakitSeti(
+    val imsak: String,
+    val gunes: String,
+    val ogle: String,
+    val ikindi: String,
+    val aksam: String,
+    val yatsi: String
+)
+
 data class SiradakiVakitBilgisi(
     val baslik: String,
+    val siradakiVakitKey: String,
+    val siradakiVakitAd: String,
+    val siradakiVakitSaat: String,
+    val mevcutVakitAd: String,
+    val mevcutVakitEtiket: String,
+    val gunlukVakitler: GunlukVakitSeti,
     val kalanMs: Long,
     val hedefEpochMs: Long,
     val kalanMetin: String
@@ -282,10 +298,82 @@ object VaktiBeraatWidgetHelper {
         return String.format("%02d:%02d:%02d", saat, dk, sn)
     }
 
+    private fun isoTarihFormatla(cal: Calendar): String {
+        val yil = cal.get(Calendar.YEAR)
+        val ay = cal.get(Calendar.MONTH) + 1
+        val gun = cal.get(Calendar.DAY_OF_MONTH)
+        return String.format("%04d-%02d-%02d", yil, ay, gun)
+    }
+
+    /**
+     * Verilen takvim günü için kayıtlı çok günlük (bugün + yarın + 30 günlük) yerel takvimden
+     * kesin namaz vakitlerini okur. İnternet veya Flutter motoru kapalıyken bile gün değişiminde
+     * otomatik olarak yeni günün gerçek Diyanet vakitlerini döndürür.
+     */
+    fun gununVakitleriniOku(prefs: SharedPreferences, hedefTakvim: Calendar): GunlukVakitSeti {
+        val varsayilan = GunlukVakitSeti(
+            imsak = oku(prefs, "widget_imsak", "05:48"),
+            gunes = oku(prefs, "widget_gunes", "07:14"),
+            ogle = oku(prefs, "widget_ogle", "12:56"),
+            ikindi = oku(prefs, "widget_ikindi", "15:52"),
+            aksam = oku(prefs, "widget_aksam", "18:24"),
+            yatsi = oku(prefs, "widget_yatsi", "19:44")
+        )
+        val hedefIso = isoTarihFormatla(hedefTakvim)
+
+        // 1. Öncelik: Çok günlük JSON takvimi (widget_gunluk_vakitler_json)
+        val rawJson = prefs.getString("widget_gunluk_vakitler_json", null)
+        if (!rawJson.isNullOrBlank()) {
+            try {
+                val root = JSONObject(rawJson)
+                val gunObj = root.optJSONObject(hedefIso)
+                if (gunObj != null) {
+                    val im = temizMetin(gunObj.optString("imsak", ""))
+                    val gu = temizMetin(gunObj.optString("gunes", ""))
+                    val og = temizMetin(gunObj.optString("ogle", ""))
+                    val ik = temizMetin(gunObj.optString("ikindi", ""))
+                    val ak = temizMetin(gunObj.optString("aksam", ""))
+                    val ya = temizMetin(gunObj.optString("yatsi", ""))
+                    if (im.isNotEmpty() && ya.isNotEmpty()) {
+                        return GunlukVakitSeti(
+                            imsak = im,
+                            gunes = if (gu.isNotEmpty()) gu else varsayilan.gunes,
+                            ogle = if (og.isNotEmpty()) og else varsayilan.ogle,
+                            ikindi = if (ik.isNotEmpty()) ik else varsayilan.ikindi,
+                            aksam = if (ak.isNotEmpty()) ak else varsayilan.aksam,
+                            yatsi = ya
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 2. Öncelik: Yarın için doğrudan kaydedilen alanlar (widget_yarin_*)
+        val yarinIso = oku(prefs, "widget_yarin_tarih_iso", "")
+        if (yarinIso == hedefIso) {
+            val yIm = oku(prefs, "widget_yarin_imsak", "")
+            val yYa = oku(prefs, "widget_yarin_yatsi", "")
+            if (yIm.isNotEmpty() && yYa.isNotEmpty()) {
+                return GunlukVakitSeti(
+                    imsak = yIm,
+                    gunes = oku(prefs, "widget_yarin_gunes", varsayilan.gunes),
+                    ogle = oku(prefs, "widget_yarin_ogle", varsayilan.ogle),
+                    ikindi = oku(prefs, "widget_yarin_ikindi", varsayilan.ikindi),
+                    aksam = oku(prefs, "widget_yarin_aksam", varsayilan.aksam),
+                    yatsi = yYa
+                )
+            }
+        }
+
+        return varsayilan
+    }
+
     /**
      * Doğrudan hedef namaz vaktinin zaman damgasını (timestamp) baz alır ve
      * mevcut sistem saatinden (System.currentTimeMillis()) farkını hesaplar.
-     * Vakit geçişleri ve gece yarısı (00:00) devri her zaman anlık sistem saatinden hesaplanır.
+     * Bugün ve yarının vakitlerini kayıtlı günlük takvimden okuyarak internetsiz / arka planda
+     * bile o anki ve sıradaki vakti kesin doğrulukla belirler.
      */
     fun hesaplaSiradakiVakit(prefs: SharedPreferences): SiradakiVakitBilgisi {
         val dil = oku(prefs, "widget_dil", "TR").uppercase()
@@ -295,13 +383,19 @@ object VaktiBeraatWidgetHelper {
             "FR" -> "Suivante :"
             else -> "Sıradaki:"
         }
+        val suAnOnEk = when (dil) {
+            "EN" -> "Now:"
+            "DE" -> "Aktuell:"
+            "FR" -> "Actuel :"
+            else -> "Şu an:"
+        }
 
-        val imsak = oku(prefs, "widget_imsak", "05:48")
-        val gunes = oku(prefs, "widget_gunes", "07:14")
-        val ogle = oku(prefs, "widget_ogle", "12:56")
-        val ikindi = oku(prefs, "widget_ikindi", "15:52")
-        val aksam = oku(prefs, "widget_aksam", "18:24")
-        val yatsi = oku(prefs, "widget_yatsi", "19:44")
+        val simdiMs = System.currentTimeMillis()
+        val simdiTakvim = Calendar.getInstance().apply { timeInMillis = simdiMs }
+        val yarinTakvim = (simdiTakvim.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+
+        val bugunVakit = gununVakitleriniOku(prefs, simdiTakvim)
+        val yarinVakit = gununVakitleriniOku(prefs, yarinTakvim)
 
         val etImsak = oku(prefs, "widget_etiket_imsak", "İmsak")
         val etGunes = oku(prefs, "widget_etiket_gunes", "Güneş")
@@ -311,18 +405,16 @@ object VaktiBeraatWidgetHelper {
         val etYatsi = oku(prefs, "widget_etiket_yatsi", "Yatsı")
 
         val vakitler = listOf(
-            Pair(etImsak, imsak),
-            Pair(etGunes, gunes),
-            Pair(etOgle, ogle),
-            Pair(etIkindi, ikindi),
-            Pair(etAksam, aksam),
-            Pair(etYatsi, yatsi)
+            Triple("imsak", etImsak, bugunVakit.imsak),
+            Triple("gunes", etGunes, bugunVakit.gunes),
+            Triple("ogle", etOgle, bugunVakit.ogle),
+            Triple("ikindi", etIkindi, bugunVakit.ikindi),
+            Triple("aksam", etAksam, bugunVakit.aksam),
+            Triple("yatsi", etYatsi, bugunVakit.yatsi)
         )
 
-        val simdiMs = System.currentTimeMillis()
-        val simdiTakvim = Calendar.getInstance().apply { timeInMillis = simdiMs }
-
-        for ((ad, saatStr) in vakitler) {
+        for (i in vakitler.indices) {
+            val (key, ad, saatStr) = vakitler[i]
             val hm = saatParcala(saatStr) ?: continue
             val hedefTakvim = (simdiTakvim.clone() as Calendar).apply {
                 set(Calendar.HOUR_OF_DAY, hm.first)
@@ -333,8 +425,15 @@ object VaktiBeraatWidgetHelper {
             val hedefEpochMs = hedefTakvim.timeInMillis
             if (hedefEpochMs > simdiMs) {
                 val farkMs = (hedefEpochMs - simdiMs).coerceAtLeast(1000L)
+                val mevcutAd = if (i == 0) etYatsi else vakitler[i - 1].second
                 return SiradakiVakitBilgisi(
                     baslik = "$onEk $ad ($saatStr)",
+                    siradakiVakitKey = key,
+                    siradakiVakitAd = ad,
+                    siradakiVakitSaat = saatStr,
+                    mevcutVakitAd = mevcutAd,
+                    mevcutVakitEtiket = "$suAnOnEk $mevcutAd",
+                    gunlukVakitler = bugunVakit,
                     kalanMs = farkMs,
                     hedefEpochMs = hedefEpochMs,
                     kalanMetin = sureFormatla(farkMs)
@@ -342,18 +441,25 @@ object VaktiBeraatWidgetHelper {
             }
         }
 
-        val ilkHm = saatParcala(imsak) ?: Pair(5, 48)
-        val yarinImsak = (simdiTakvim.clone() as Calendar).apply {
-            add(Calendar.DAY_OF_YEAR, 1)
+        // Yatsı geçtiyse yarının GERÇEK İmsak saatini kullan
+        val yarinImsakStr = yarinVakit.imsak
+        val ilkHm = saatParcala(yarinImsakStr) ?: Pair(5, 48)
+        val yarinImsakCal = (yarinTakvim.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, ilkHm.first)
             set(Calendar.MINUTE, ilkHm.second)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val hedefEpochMs = yarinImsak.timeInMillis
+        val hedefEpochMs = yarinImsakCal.timeInMillis
         val farkMs = (hedefEpochMs - simdiMs).coerceAtLeast(1000L)
         return SiradakiVakitBilgisi(
-            baslik = "$onEk $etImsak ($imsak)",
+            baslik = "$onEk $etImsak ($yarinImsakStr)",
+            siradakiVakitKey = "imsak",
+            siradakiVakitAd = etImsak,
+            siradakiVakitSaat = yarinImsakStr,
+            mevcutVakitAd = etYatsi,
+            mevcutVakitEtiket = "$suAnOnEk $etYatsi",
+            gunlukVakitler = bugunVakit,
             kalanMs = farkMs,
             hedefEpochMs = hedefEpochMs,
             kalanMetin = sureFormatla(farkMs)
@@ -425,36 +531,37 @@ object VaktiBeraatWidgetHelper {
             val pi = PendingIntent.getBroadcast(context, requestCode, intent, flags)
 
             val guvenliTetikMs = maxOf(System.currentTimeMillis() + 5000L, triggerAtMs)
-            if (exact) {
+            val exactIzinli = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                alarm.canScheduleExactAlarms()
+            } else {
+                true
+            }
+
+            if (exact && exactIzinli) {
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
                     } else {
                         alarm.setExact(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
                     }
+                    return
                 } catch (_: SecurityException) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
-                    } else {
-                        alarm.set(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
-                    }
                 }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
             } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
-                } else {
-                    alarm.set(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
-                }
+                alarm.set(AlarmManager.RTC_WAKEUP, guvenliTetikMs, pi)
             }
         } catch (_: Exception) {
         }
     }
 
     /**
-     * Doze/uyku modunda bile kesintisiz çalışan 3 katmanlı RTC_WAKEUP alarm senkronizasyonu:
-     * 1. Vakit bitiş anında (hedefEpochMs + 1 sn) tam vakit geçiş alarmı (exact + AllowWhileIdle)
-     * 2. Gece yarısı (00:00:03) gün/ayet/hadis yenileme alarmı (exact + AllowWhileIdle)
-     * 3. 15 dakikalık anti-drift kalp atışı (Chronometer tabanını sistem saatine yeniden sabitler)
+     * AlarmManager + WorkManager Çift Güvenceli Senkronizasyon:
+     * 1. Tam vakit girişinde (hedefEpochMs + 1 sn) AlarmManager + WorkManager
+     * 2. Gece 00:01:00 gün/takvim/ayet/hadis yenilemesi (AlarmManager + WorkManager)
+     * 3. 15 dakikalık kalıcı WorkManager + RTC_WAKEUP anti-drift yenilemesi
      */
     fun zamanlayicilariPlanla(context: Context, hedefVakitMs: Long) {
         kurWakeupAlarm(
@@ -478,6 +585,7 @@ object VaktiBeraatWidgetHelper {
             requestCode = REQ_HEARTBEAT,
             exact = false
         )
+        VaktiBeraatWidgetWorker.planla(context, hedefVakitMs)
     }
 
     // Ayet / Hadis widget provider'ları ile geriye dönük uyumluluk
@@ -504,6 +612,21 @@ object VaktiBeraatWidgetHelper {
             val siradakiIds = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurSiradakiWidgetProvider::class.java))
             if (siradakiIds.isNotEmpty()) {
                 VaktiHuzurSiradakiWidgetProvider().onUpdate(context, mgr, siradakiIds, prefs)
+            }
+
+            val karmaIds = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurKarmaWidgetProvider::class.java))
+            if (karmaIds.isNotEmpty()) {
+                VaktiHuzurKarmaWidgetProvider().onUpdate(context, mgr, karmaIds, prefs)
+            }
+
+            val mini21Ids = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurMini2x1WidgetProvider::class.java))
+            if (mini21Ids.isNotEmpty()) {
+                VaktiHuzurMini2x1WidgetProvider().onUpdate(context, mgr, mini21Ids, prefs)
+            }
+
+            val mini22Ids = mgr.getAppWidgetIds(ComponentName(context, VaktiHuzurMini2x2WidgetProvider::class.java))
+            if (mini22Ids.isNotEmpty()) {
+                VaktiHuzurMini2x2WidgetProvider().onUpdate(context, mgr, mini22Ids, prefs)
             }
         } catch (_: Exception) {
         }
@@ -537,12 +660,13 @@ object VaktiBeraatWidgetHelper {
         }
     }
 
+    /** Ertesi gün gece 00:01:00 zaman damgasını döndürür */
     fun geceYarisiMs(): Long {
         val cal = Calendar.getInstance().apply {
             add(Calendar.DAY_OF_YEAR, 1)
             set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 3)
+            set(Calendar.MINUTE, 1)
+            set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
         return cal.timeInMillis

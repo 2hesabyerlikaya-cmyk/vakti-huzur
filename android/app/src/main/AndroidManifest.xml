@@ -133,6 +133,63 @@
                 android:resource="@xml/vakti_huzur_zikir_widget_info" />
         </receiver>
 
+        <!-- 6. Vakt-i Beraat: Kompakt Karma Widget (Namaz Vakti + Günün Ayeti) -->
+        <receiver
+            android:name=".VaktiHuzurKarmaWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_karma_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_TICK" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vakti_huzur_karma_widget_info" />
+        </receiver>
+
+        <!-- 7. Vakt-i Beraat: Mini 2x1 Namaz Vakti Widget'ı -->
+        <receiver
+            android:name=".VaktiHuzurMini2x1WidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_mini_2x1_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_TICK" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vakti_huzur_mini_2x1_widget_info" />
+        </receiver>
+
+        <!-- 8. Vakt-i Beraat: Mini 2x2 Namaz Vakti Widget'ı -->
+        <receiver
+            android:name=".VaktiHuzurMini2x2WidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_mini_2x2_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.berat.vaktiberaat.ACTION_WIDGET_TICK" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vakti_huzur_mini_2x2_widget_info" />
+        </receiver>
+
         <!-- Geriye Dönük Uyumluluk: Ayet & Hadis Birleşik -->
         <receiver
             android:name=".VaktiHuzurAyetHadisWidgetProvider"

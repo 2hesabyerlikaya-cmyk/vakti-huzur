@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.RemoteViews
@@ -70,12 +71,18 @@ class VaktiHuzurSiradakiWidgetProvider : HomeWidgetProvider() {
 
             views.setTextViewText(R.id.tv_siradaki_konum_hicri, "Vakt-i Beraat • $konum")
             views.setTextViewText(R.id.tv_siradaki_ad, siradakiBilgi.baslik)
-            views.setChronometerCountDown(R.id.tv_siradaki_kalan, true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                views.setChronometerCountDown(R.id.tv_siradaki_kalan, true)
+            }
             views.setChronometer(
                 R.id.tv_siradaki_kalan,
                 SystemClock.elapsedRealtime() + canliKalanMs,
                 "%s",
                 true
+            )
+            views.setTextViewText(
+                R.id.tv_siradaki_alt_bilgi,
+                "${siradakiBilgi.mevcutVakitEtiket} • Diyanet"
             )
 
             val intent = Intent(context, MainActivity::class.java)

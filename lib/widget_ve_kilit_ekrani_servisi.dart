@@ -369,20 +369,30 @@ class VaktiHuzurWidgetServisi {
     );
   }
 
-  /// Verilen vakit modeli için sistem saatine göre sıradaki vakti, kalan süreyi ve hedef timestamp'i hesaplar
-  static ({String key, String ad, Duration kalan, int hedefTimestampMs, String kalanMetin})
-      siradakiVakitVeKalanHesapla(CanliNamazVakitleriModel v, String dil, {DateTime? refZaman}) {
+  /// Verilen vakit modeli için sistem saatine göre (bugün + yarın çok günlük takviminden)
+  /// sıradaki vakti, vakit saatini, o anki vakti, kalan süreyi ve hedef timestamp'i hesaplar
+  static ({
+    String key,
+    String ad,
+    String saat,
+    String mevcutAd,
+    Duration kalan,
+    int hedefTimestampMs,
+    String kalanMetin,
+  }) siradakiVakitVeKalanHesapla(CanliNamazVakitleriModel v, String dil, {DateTime? refZaman}) {
     final simdi = refZaman ?? DateTime.now();
+    final bugunVakit = v.tarihIcinVakitler(simdi);
     final liste = <(String, String)>[
-      ('imsak', v.imsak),
-      ('gunes', v.gunes),
-      ('ogle', v.ogle),
-      ('ikindi', v.ikindi),
-      ('aksam', v.aksam),
-      ('yatsi', v.yatsi),
+      ('imsak', bugunVakit['imsak'] ?? v.imsak),
+      ('gunes', bugunVakit['gunes'] ?? v.gunes),
+      ('ogle', bugunVakit['ogle'] ?? v.ogle),
+      ('ikindi', bugunVakit['ikindi'] ?? v.ikindi),
+      ('aksam', bugunVakit['aksam'] ?? v.aksam),
+      ('yatsi', bugunVakit['yatsi'] ?? v.yatsi),
     ];
 
-    for (final (k, s) in liste) {
+    for (int i = 0; i < liste.length; i++) {
+      final (k, s) = liste[i];
       final parcalar = s.trim().split(':');
       if (parcalar.length >= 2) {
         final h = int.tryParse(parcalar[0]) ?? 0;
@@ -390,32 +400,39 @@ class VaktiHuzurWidgetServisi {
         final aday = DateTime(simdi.year, simdi.month, simdi.day, h, m);
         if (aday.isAfter(simdi)) {
           final fark = aday.difference(simdi);
-          final saat = fark.inHours.toString().padLeft(2, '0');
+          final saatStr = fark.inHours.toString().padLeft(2, '0');
           final dk = (fark.inMinutes % 60).toString().padLeft(2, '0');
+          final mevcutKey = i == 0 ? 'yatsi' : liste[i - 1].$1;
           return (
             key: k,
             ad: Ceviri.m(dil, k),
+            saat: s,
+            mevcutAd: Ceviri.m(dil, mevcutKey),
             kalan: fark,
             hedefTimestampMs: aday.millisecondsSinceEpoch,
-            kalanMetin: '${saat}s ${dk}dk',
+            kalanMetin: '${saatStr}s ${dk}dk',
           );
         }
       }
     }
 
-    final imsakParca = v.imsak.trim().split(':');
+    final yarinVakit = v.yarinVakitleri(refZaman: simdi);
+    final yarinImsakStr = yarinVakit['imsak'] ?? v.imsak;
+    final imsakParca = yarinImsakStr.trim().split(':');
     final ih = imsakParca.length >= 2 ? (int.tryParse(imsakParca[0]) ?? 5) : 5;
     final im = imsakParca.length >= 2 ? (int.tryParse(imsakParca[1]) ?? 48) : 48;
     final yarinImsak = DateTime(simdi.year, simdi.month, simdi.day + 1, ih, im);
     final fark = yarinImsak.difference(simdi);
-    final saat = fark.inHours.toString().padLeft(2, '0');
+    final saatStr = fark.inHours.toString().padLeft(2, '0');
     final dk = (fark.inMinutes % 60).toString().padLeft(2, '0');
     return (
       key: 'imsak',
       ad: Ceviri.m(dil, 'imsak'),
+      saat: yarinImsakStr,
+      mevcutAd: Ceviri.m(dil, 'yatsi'),
       kalan: fark,
       hedefTimestampMs: yarinImsak.millisecondsSinceEpoch,
-      kalanMetin: '${saat}s ${dk}dk',
+      kalanMetin: '${saatStr}s ${dk}dk',
     );
   }
 
@@ -424,7 +441,8 @@ class VaktiHuzurWidgetServisi {
     return siradakiVakitVeKalanHesapla(v, 'TR', refZaman: simdi).hedefTimestampMs;
   }
 
-  /// Hem Android hem iOS ana ekran & kilit ekranı widget'larının verilerini senkronize eder
+  /// Hem Android hem iOS ana ekran & kilit ekranı widget'larının verilerini
+  /// (bugün + yarın + çok günlük takvim dahil) yerel depolamaya yazar ve tüm widget'ları yeniler.
   static Future<bool> widgetVerileriniSenkronizeEt({
     required CanliNamazVakitleriModel vakitModel,
     required String siradakiVakitAdi,
@@ -446,14 +464,30 @@ class VaktiHuzurWidgetServisi {
     }
 
     try {
+      final simdi = DateTime.now();
+      final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1);
+      final bugunIso = CanliNamazVakitleriModel.isoTarihAnahtari(simdi);
+      final yarinIso = CanliNamazVakitleriModel.isoTarihAnahtari(yarin);
+      final bugunVakit = vakitModel.tarihIcinVakitler(simdi);
+      final yarinVakit = vakitModel.yarinVakitleri(refZaman: simdi);
+      final canli = siradakiVakitVeKalanHesapla(vakitModel, dil, refZaman: simdi);
+
+      // Çok günlük takvim JSON'u (bugün + yarın kesin dahil, varsa önümüzdeki 30 güne kadar)
+      final Map<String, Map<String, String>> paylasilanTakvim = {
+        ...vakitModel.gunlukVakitTakvimi,
+        bugunIso: bugunVakit,
+        yarinIso: yarinVakit,
+      };
+      final takvimJson = jsonEncode(paylasilanTakvim);
+
       // Sideloadly (ücretsiz Apple ID) ve App Store ortak uyumluluğu için:
       // Verileri hem standart localStorage/SharedPreferences içine hem de HomeWidget AppGroup içine kaydet.
       final siradakiStr = Ceviri.sec(
         dil,
-        tr: 'Sıradaki: $siradakiVakitAdi',
-        en: 'Next: $siradakiVakitAdi',
-        de: 'Nächstes: $siradakiVakitAdi',
-        fr: 'Suivante : $siradakiVakitAdi',
+        tr: 'Sıradaki: ${canli.ad}',
+        en: 'Next: ${canli.ad}',
+        de: 'Nächstes: ${canli.ad}',
+        fr: 'Suivante : ${canli.ad}',
       );
       final etiketImsak = Ceviri.m(dil, 'imsak');
       final etiketGunes = Ceviri.m(dil, 'gunes');
@@ -466,13 +500,24 @@ class VaktiHuzurWidgetServisi {
         'widget_konum': vakitModel.konumAdi,
         'widget_hicri_tarih': dil == 'TR' ? vakitModel.hicriTarihTr : vakitModel.hicriTarihEn,
         'widget_siradaki_vakit': siradakiStr,
-        'widget_kalan_sure': kalanSureMetni,
-        'widget_imsak': vakitModel.imsak,
-        'widget_gunes': vakitModel.gunes,
-        'widget_ogle': vakitModel.ogle,
-        'widget_ikindi': vakitModel.ikindi,
-        'widget_aksam': vakitModel.aksam,
-        'widget_yatsi': vakitModel.yatsi,
+        'widget_siradaki_vakit_saat': canli.saat,
+        'widget_mevcut_vakit': canli.mevcutAd,
+        'widget_kalan_sure': canli.kalanMetin,
+        'widget_tarih_iso': bugunIso,
+        'widget_yarin_tarih_iso': yarinIso,
+        'widget_imsak': bugunVakit['imsak'] ?? vakitModel.imsak,
+        'widget_gunes': bugunVakit['gunes'] ?? vakitModel.gunes,
+        'widget_ogle': bugunVakit['ogle'] ?? vakitModel.ogle,
+        'widget_ikindi': bugunVakit['ikindi'] ?? vakitModel.ikindi,
+        'widget_aksam': bugunVakit['aksam'] ?? vakitModel.aksam,
+        'widget_yatsi': bugunVakit['yatsi'] ?? vakitModel.yatsi,
+        'widget_yarin_imsak': yarinVakit['imsak'] ?? vakitModel.imsak,
+        'widget_yarin_gunes': yarinVakit['gunes'] ?? vakitModel.gunes,
+        'widget_yarin_ogle': yarinVakit['ogle'] ?? vakitModel.ogle,
+        'widget_yarin_ikindi': yarinVakit['ikindi'] ?? vakitModel.ikindi,
+        'widget_yarin_aksam': yarinVakit['aksam'] ?? vakitModel.aksam,
+        'widget_yarin_yatsi': yarinVakit['yatsi'] ?? vakitModel.yatsi,
+        'widget_gunluk_vakitler_json': takvimJson,
         'widget_etiket_imsak': etiketImsak,
         'widget_etiket_gunes': etiketGunes,
         'widget_etiket_ogle': etiketOgle,
@@ -505,31 +550,42 @@ class VaktiHuzurWidgetServisi {
         } catch (_) {}
       }
 
-      final simdi = DateTime.now();
       final dayOfYear = simdi.difference(DateTime(simdi.year, 1, 1)).inDays + 1;
       final hedefTimestampMs = _hedefVakitTimestampMsHesapla(vakitModel, simdi);
 
       await Future.wait([
-        // Dil, Günlük Rotasyon ve Hedef Vakit Timestamp (Milisaniye) Bilgileri
+        // Dil, Günlük Rotasyon, Senkronizasyon ve Hedef Vakit Timestamp (Milisaniye) Bilgileri
         HomeWidget.saveWidgetData<String>('widget_dil', dil),
         HomeWidget.saveWidgetData<String>('widget_offset', ayar.seciliIndeksOffset.toString()),
         HomeWidget.saveWidgetData<String>('widget_son_gun', dayOfYear.toString()),
+        HomeWidget.saveWidgetData<String>('widget_tarih_iso', bugunIso),
+        HomeWidget.saveWidgetData<String>('widget_yarin_tarih_iso', yarinIso),
+        HomeWidget.saveWidgetData<String>('widget_senkron_epoch_ms', simdi.millisecondsSinceEpoch.toString()),
         HomeWidget.saveWidgetData<String>('widget_hedef_timestamp_ms', hedefTimestampMs.toString()),
 
-        // Temel Namaz Vakitleri & Sıradaki Vakit
+        // Bugün, Yarın ve Çok Günlük Takvim JSON (İnternetsiz / Arka Planda Kesin Senkronizasyon)
+        HomeWidget.saveWidgetData<String>('widget_gunluk_vakitler_json', takvimJson),
         HomeWidget.saveWidgetData<String>('widget_konum', vakitModel.konumAdi),
         HomeWidget.saveWidgetData<String>(
           'widget_hicri_tarih',
           dil == 'TR' ? vakitModel.hicriTarihTr : vakitModel.hicriTarihEn,
         ),
         HomeWidget.saveWidgetData<String>('widget_siradaki_vakit', siradakiStr),
-        HomeWidget.saveWidgetData<String>('widget_kalan_sure', kalanSureMetni),
-        HomeWidget.saveWidgetData<String>('widget_imsak', vakitModel.imsak),
-        HomeWidget.saveWidgetData<String>('widget_gunes', vakitModel.gunes),
-        HomeWidget.saveWidgetData<String>('widget_ogle', vakitModel.ogle),
-        HomeWidget.saveWidgetData<String>('widget_ikindi', vakitModel.ikindi),
-        HomeWidget.saveWidgetData<String>('widget_aksam', vakitModel.aksam),
-        HomeWidget.saveWidgetData<String>('widget_yatsi', vakitModel.yatsi),
+        HomeWidget.saveWidgetData<String>('widget_siradaki_vakit_saat', canli.saat),
+        HomeWidget.saveWidgetData<String>('widget_mevcut_vakit', canli.mevcutAd),
+        HomeWidget.saveWidgetData<String>('widget_kalan_sure', canli.kalanMetin),
+        HomeWidget.saveWidgetData<String>('widget_imsak', bugunVakit['imsak'] ?? vakitModel.imsak),
+        HomeWidget.saveWidgetData<String>('widget_gunes', bugunVakit['gunes'] ?? vakitModel.gunes),
+        HomeWidget.saveWidgetData<String>('widget_ogle', bugunVakit['ogle'] ?? vakitModel.ogle),
+        HomeWidget.saveWidgetData<String>('widget_ikindi', bugunVakit['ikindi'] ?? vakitModel.ikindi),
+        HomeWidget.saveWidgetData<String>('widget_aksam', bugunVakit['aksam'] ?? vakitModel.aksam),
+        HomeWidget.saveWidgetData<String>('widget_yatsi', bugunVakit['yatsi'] ?? vakitModel.yatsi),
+        HomeWidget.saveWidgetData<String>('widget_yarin_imsak', yarinVakit['imsak'] ?? vakitModel.imsak),
+        HomeWidget.saveWidgetData<String>('widget_yarin_gunes', yarinVakit['gunes'] ?? vakitModel.gunes),
+        HomeWidget.saveWidgetData<String>('widget_yarin_ogle', yarinVakit['ogle'] ?? vakitModel.ogle),
+        HomeWidget.saveWidgetData<String>('widget_yarin_ikindi', yarinVakit['ikindi'] ?? vakitModel.ikindi),
+        HomeWidget.saveWidgetData<String>('widget_yarin_aksam', yarinVakit['aksam'] ?? vakitModel.aksam),
+        HomeWidget.saveWidgetData<String>('widget_yarin_yatsi', yarinVakit['yatsi'] ?? vakitModel.yatsi),
         HomeWidget.saveWidgetData<String>('widget_etiket_imsak', etiketImsak),
         HomeWidget.saveWidgetData<String>('widget_etiket_gunes', etiketGunes),
         HomeWidget.saveWidgetData<String>('widget_etiket_ogle', etiketOgle),
@@ -562,7 +618,7 @@ class VaktiHuzurWidgetServisi {
         HomeWidget.saveWidgetData<String>('widget_icerik_kaynak', ayet.kaynak),
       ]);
 
-      // 5 Farklı Android & iOS Widget'ını da anında tetikle
+      // Tüm Android & iOS Widget'larını (Kompakt Karma & Mini 2x1 / 2x2 dahil) anında tetikle
       await Future.wait([
         HomeWidget.updateWidget(
           name: 'VaktiHuzurNamazWidgetProvider',
@@ -590,6 +646,21 @@ class VaktiHuzurWidgetServisi {
           iOSName: 'VaktiHuzurZikirWidget',
         ),
         HomeWidget.updateWidget(
+          name: 'VaktiHuzurKarmaWidgetProvider',
+          androidName: 'VaktiHuzurKarmaWidgetProvider',
+          iOSName: 'VaktiHuzurKarmaWidget',
+        ),
+        HomeWidget.updateWidget(
+          name: 'VaktiHuzurMini2x1WidgetProvider',
+          androidName: 'VaktiHuzurMini2x1WidgetProvider',
+          iOSName: 'VaktiHuzurMiniWidget',
+        ),
+        HomeWidget.updateWidget(
+          name: 'VaktiHuzurMini2x2WidgetProvider',
+          androidName: 'VaktiHuzurMini2x2WidgetProvider',
+          iOSName: 'VaktiHuzurMiniWidget',
+        ),
+        HomeWidget.updateWidget(
           name: 'VaktiHuzurAyetHadisWidgetProvider',
           androidName: 'VaktiHuzurAyetHadisWidgetProvider',
           iOSName: 'VaktiHuzurAyetHadisWidget',
@@ -603,7 +674,8 @@ class VaktiHuzurWidgetServisi {
   }
 
   /// Samsung / Android 8.0+ cihazlarda seçilen spesifik widget'ı ana ekrana ekleme penceresi açar
-  /// 0: Ayet, 1: Hadis, 2: Sıradaki Namaz, 3: 6 Vakit Çizelgesi, 4: Günlük Zikir
+  /// 0: Ayet, 1: Hadis, 2: Sıradaki Namaz, 3: 6 Vakit Çizelgesi, 4: Günlük Zikir,
+  /// 5: Kompakt Karma (Vakit + Ayet), 6: Mini 2x1, 7: Mini 2x2
   static Future<bool> androidAnaEkranaSabitle({required int widgetTipi}) async {
     if (kIsWeb) return false;
     try {
@@ -625,6 +697,15 @@ class VaktiHuzurWidgetServisi {
             break;
           case 4:
             providerName = 'VaktiHuzurZikirWidgetProvider';
+            break;
+          case 5:
+            providerName = 'VaktiHuzurKarmaWidgetProvider';
+            break;
+          case 6:
+            providerName = 'VaktiHuzurMini2x1WidgetProvider';
+            break;
+          case 7:
+            providerName = 'VaktiHuzurMini2x2WidgetProvider';
             break;
           default:
             providerName = 'VaktiHuzurNamazWidgetProvider';
@@ -771,10 +852,10 @@ class _KilitEkraniVeWidgetAyarlariSheetState
                 child: Text(
                   Ceviri.sec(
                     widget.dil,
-                    tr: '5 Vakt-i Beraat Widget’ının tüm verileri başarıyla güncellendi!',
-                    en: 'All 5 Vakt-i Beraat Widgets successfully synced!',
-                    de: 'Alle 5 Vakt-i Beraat Widgets erfolgreich synchronisiert!',
-                    fr: 'Les 5 widgets Vakt-i Beraat ont été synchronisés avec succès !',
+                    tr: '8 Vakt-i Beraat Widget’ının tüm verileri başarıyla güncellendi!',
+                    en: 'All 8 Vakt-i Beraat Widgets successfully synced!',
+                    de: 'Alle 8 Vakt-i Beraat Widgets erfolgreich synchronisiert!',
+                    fr: 'Les 8 widgets Vakt-i Beraat ont été synchronisés avec succès !',
                   ),
                   style: TextStyle(
                     color: widget.yaziRengi,
@@ -869,6 +950,36 @@ class _KilitEkraniVeWidgetAyarlariSheetState
         ),
         'ikon': Icons.touch_app_rounded,
       },
+      {
+        'ad': Ceviri.sec(
+          dil,
+          tr: '6. Karma (Vakit + Ayet)',
+          en: '6. Combo (Prayer + Verse)',
+          de: '6. Kombi (Gebet + Vers)',
+          fr: '6. Duo (Prière + Verset)',
+        ),
+        'ikon': Icons.view_agenda_rounded,
+      },
+      {
+        'ad': Ceviri.sec(
+          dil,
+          tr: '7. Mini Vakit (2x1)',
+          en: '7. Mini Prayer (2x1)',
+          de: '7. Mini-Gebet (2x1)',
+          fr: '7. Mini Prière (2x1)',
+        ),
+        'ikon': Icons.short_text_rounded,
+      },
+      {
+        'ad': Ceviri.sec(
+          dil,
+          tr: '8. Mini Vakit (2x2)',
+          en: '8. Mini Prayer (2x2)',
+          de: '8. Mini-Gebet (2x2)',
+          fr: '8. Mini Prière (2x2)',
+        ),
+        'ikon': Icons.crop_square_rounded,
+      },
     ];
 
     return DraggableScrollableSheet(
@@ -922,11 +1033,11 @@ class _KilitEkraniVeWidgetAyarlariSheetState
                           Text(
                             Ceviri.sec(
                               dil,
-                              tr: '5 Farklı Widget & Kilit Ekranı',
-                              en: '5 Home & Lock Screen Widgets',
-                              de: '5 Start- & Sperrbildschirm-Widgets',
-                              fr: '5 Widgets d’Accueil & Écran Verrouillé',
-                              ar: '٥ ويدجت لشاشة القفل والرئيسية',
+                              tr: '8 Farklı Widget & Kilit Ekranı',
+                              en: '8 Home & Lock Screen Widgets',
+                              de: '8 Start- & Sperrbildschirm-Widgets',
+                              fr: '8 Widgets d’Accueil & Écran Verrouillé',
+                              ar: '٨ ويدجت لشاشة القفل والرئيسية',
                             ),
                             style: TextStyle(
                               fontFamily: 'Lora',
@@ -1174,24 +1285,24 @@ class _KilitEkraniVeWidgetAyarlariSheetState
                   label: Text(
                     Ceviri.sec(
                       dil,
-                      tr: '5 Widget’ı Şimdi Senkronize Et',
-                      en: 'Sync All 5 Widgets Now',
-                      de: 'Alle 5 Widgets jetzt synchronisieren',
-                      fr: 'Synchroniser les 5 Widgets maintenant',
+                      tr: '8 Widget’ı Şimdi Senkronize Et',
+                      en: 'Sync All 8 Widgets Now',
+                      de: 'Alle 8 Widgets jetzt synchronisieren',
+                      fr: 'Synchroniser les 8 Widgets maintenant',
                     ),
                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                   ),
                 ),
                 const SizedBox(height: 16),
 
-                // TÜM 5 WİDGETIN ÖZET LİSTESİ
+                // TÜM 8 WİDGETIN ÖZET LİSTESİ
                 Text(
                   Ceviri.sec(
                     dil,
-                    tr: 'Kullanılabilir 5 Widget Türü:',
-                    en: 'All 5 Available Widgets:',
-                    de: 'Alle 5 verfügbaren Widgets:',
-                    fr: 'Les 5 types de widgets disponibles :',
+                    tr: 'Kullanılabilir 8 Widget Türü:',
+                    en: 'All 8 Available Widgets:',
+                    de: 'Alle 8 verfügbaren Widgets:',
+                    fr: 'Les 8 types de widgets disponibles :',
                   ),
                   style: TextStyle(
                     color: widget.yumusakAltin,
@@ -1260,6 +1371,42 @@ class _KilitEkraniVeWidgetAyarlariSheetState
                   Icons.touch_app_rounded,
                   4,
                 ),
+                _widgetBilgiSatiri(
+                  widgetBasliklari[5]['ad'] as String,
+                  Ceviri.sec(
+                    dil,
+                    tr: 'Üstte sıradaki namaz vakti ve canlı geri sayım, altta günün kısa ayetini tek kutuda birleştirir.',
+                    en: 'Combines next prayer countdown on top with the daily short verse below.',
+                    de: 'Kombiniert Gebetscountdown oben und kurzen Tagesvers unten.',
+                    fr: 'Combine le compte à rebours en haut et le verset du jour en bas.',
+                  ),
+                  Icons.view_agenda_rounded,
+                  5,
+                ),
+                _widgetBilgiSatiri(
+                  widgetBasliklari[6]['ad'] as String,
+                  Ceviri.sec(
+                    dil,
+                    tr: 'Tek satırda (2x1) çok az yer kaplayan sade sıradaki vakit ve canlı geri sayım.',
+                    en: 'Ultra-compact 2x1 single-row next prayer and live countdown.',
+                    de: 'Kompaktes 2x1-Widget mit Gebetszeit und Live-Countdown.',
+                    fr: 'Widget compact 2x1 avec la prochaine prière et le compte à rebours.',
+                  ),
+                  Icons.short_text_rounded,
+                  6,
+                ),
+                _widgetBilgiSatiri(
+                  widgetBasliklari[7]['ad'] as String,
+                  Ceviri.sec(
+                    dil,
+                    tr: 'Kare (2x2) sade tasarımda şehir, sıradaki vakit ve canlı geri sayım.',
+                    en: 'Minimalist 2x2 square tile with city, next prayer, and live countdown.',
+                    de: 'Schlichtes 2x2-Quadrat-Widget mit Stadt, Gebetszeit und Countdown.',
+                    fr: 'Widget carré 2x2 épuré avec ville, prochaine prière et compte à rebours.',
+                  ),
+                  Icons.crop_square_rounded,
+                  7,
+                ),
                 const SizedBox(height: 14),
 
                 // NASIL EKLENİR BİLGİLENDİRME
@@ -1299,13 +1446,13 @@ class _KilitEkraniVeWidgetAyarlariSheetState
                       Text(
                         Ceviri.sec(
                           dil,
-                          tr: '• Samsung / Android: Ana ekranda boş bir yere basılı tutun ➔ "Widget’lar"a dokunun ➔ "Vakt-i Beraat" altındaki 5 widget’tan dilediğinizi ekranınıza sürükleyin.\n'
+                          tr: '• Samsung / Android: Ana ekranda boş bir yere basılı tutun ➔ "Widget’lar"a dokunun ➔ "Vakt-i Beraat" altındaki 8 widget’tan dilediğinizi ekranınıza sürükleyin.\n'
                               '• iPhone (iOS): Ana ekrana veya Kilit Ekranına basılı tutun ➔ "+" / "Özelleştir" butonuna dokunup "Vakt-i Beraat" widget’ını seçin.',
-                          en: '• Samsung / Android: Long-press an empty area on the home screen ➔ tap "Widgets" ➔ drag any of the 5 widgets under "Vakt-i Beraat".\n'
+                          en: '• Samsung / Android: Long-press an empty area on the home screen ➔ tap "Widgets" ➔ drag any of the 8 widgets under "Vakt-i Beraat".\n'
                               '• iPhone (iOS): Long-press the Home or Lock Screen ➔ tap "+" / "Customize" and select "Vakt-i Beraat".',
-                          de: '• Samsung / Android: Halten Sie eine freie Stelle auf dem Startbildschirm gedrückt ➔ tippen Sie auf „Widgets“ ➔ ziehen Sie eines der 5 Widgets unter „Vakt-i Beraat“.\n'
+                          de: '• Samsung / Android: Halten Sie eine freie Stelle auf dem Startbildschirm gedrückt ➔ tippen Sie auf „Widgets“ ➔ ziehen Sie eines der 8 Widgets unter „Vakt-i Beraat“.\n'
                               '• iPhone (iOS): Halten Sie den Start- oder Sperrbildschirm gedrückt ➔ tippen Sie auf „+“ / „Anpassen“ und wählen Sie „Vakt-i Beraat“.',
-                          fr: '• Samsung / Android : Appuyez longuement sur un espace vide de l’écran d’accueil ➔ appuyez sur « Widgets » ➔ faites glisser l’un des 5 widgets sous « Vakt-i Beraat ».\n'
+                          fr: '• Samsung / Android : Appuyez longuement sur un espace vide de l’écran d’accueil ➔ appuyez sur « Widgets » ➔ faites glisser l’un des 8 widgets sous « Vakt-i Beraat ».\n'
                               '• iPhone (iOS) : Appuyez longuement sur l’écran d’accueil ou verrouillé ➔ appuyez sur « + » / « Personnaliser » et choisissez « Vakt-i Beraat ».',
                         ),
                         style: TextStyle(
@@ -1682,6 +1829,197 @@ class _KilitEkraniVeWidgetAyarlariSheetState
                   ],
                 ),
               ],
+            );
+
+          // 5: KOMPAKT KARMA (NAMAZ VAKTİ + GÜNÜN AYETİ)
+          case 5:
+            final canliKarma = VaktiHuzurWidgetServisi.siradakiVakitVeKalanHesapla(v, dil);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${v.konumAdi} • ${Ceviri.sec(dil, tr: "Şu an", en: "Now")}: ${canliKarma.mevcutAd}',
+                            style: const TextStyle(color: Color(0xFFB7D4C5), fontSize: 10),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            '${canliKarma.ad} • ${canliKarma.saat}',
+                            style: const TextStyle(
+                              color: Color(0xFFF2E2B6),
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD9B650).withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFD9B650).withValues(alpha: 0.6)),
+                      ),
+                      child: Text(
+                        widget.kalanSureMetni,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Divider(
+                    height: 1,
+                    color: const Color(0xFFD9B650).withValues(alpha: 0.3),
+                  ),
+                ),
+                Text(
+                  ayet.meal,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'Lora',
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  ayet.kaynak,
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(
+                    color: Color(0xFFD9B650),
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            );
+
+          // 6: MİNİ VAKİT (2x1)
+          case 6:
+            final canli21 = VaktiHuzurWidgetServisi.siradakiVakitVeKalanHesapla(v, dil);
+            return Center(
+              child: Container(
+                width: 220,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0A2218),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFD9B650).withValues(alpha: 0.7)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            canli21.ad,
+                            style: const TextStyle(
+                              color: Color(0xFFF2E2B6),
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            canli21.saat,
+                            style: const TextStyle(
+                              color: Color(0xFFB7D4C5),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      widget.kalanSureMetni,
+                      style: const TextStyle(
+                        color: Color(0xFFD9B650),
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+
+          // 7: MİNİ VAKİT (2x2)
+          case 7:
+            final canli22 = VaktiHuzurWidgetServisi.siradakiVakitVeKalanHesapla(v, dil);
+            return Center(
+              child: Container(
+                width: 172,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0A2218),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: const Color(0xFFD9B650).withValues(alpha: 0.7)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      v.konumAdi.split('/').first.trim(),
+                      style: const TextStyle(
+                        color: Color(0xFFB7D4C5),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${canli22.ad} • ${canli22.saat}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      widget.kalanSureMetni,
+                      style: const TextStyle(
+                        color: Color(0xFFD9B650),
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD9B650).withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${Ceviri.sec(dil, tr: "Şu an", en: "Now")}: ${canli22.mevcutAd}',
+                        style: const TextStyle(
+                          color: Color(0xFFF2E2B6),
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             );
 
           // 4: GÜNLÜK ZİKİR

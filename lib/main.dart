@@ -2897,8 +2897,12 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
         return {'index': i, 'key': v['key'], 'saat': v['saat'], 'kalan': z.difference(simdi)};
       }
     }
-    final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1, vakitler[0]['saatInt'] as int, vakitler[0]['dakikaInt'] as int);
-    return {'index': 0, 'key': vakitler[0]['key'], 'saat': vakitler[0]['saat'], 'kalan': yarin.difference(simdi)};
+    final yarinImsakStr = _vakitModel.yarinVakitleri(refZaman: simdi)['imsak'] ?? _vakitModel.imsak;
+    final p = yarinImsakStr.split(':');
+    final ih = p.length >= 2 ? (int.tryParse(p[0]) ?? (vakitler[0]['saatInt'] as int)) : (vakitler[0]['saatInt'] as int);
+    final im = p.length >= 2 ? (int.tryParse(p[1]) ?? (vakitler[0]['dakikaInt'] as int)) : (vakitler[0]['dakikaInt'] as int);
+    final yarin = DateTime(simdi.year, simdi.month, simdi.day + 1, ih, im);
+    return {'index': 0, 'key': vakitler[0]['key'], 'saat': yarinImsakStr, 'kalan': yarin.difference(simdi)};
   }
 
   String _sureFormatla(Duration d) {
@@ -4005,8 +4009,11 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
 // ============================================================================
 
 // ============================================================================
-// HASSAS VE DOĞRU KIBLE BULUCU TAM EKRANI (GREAT CIRCLE + DÖNEN PUSULA KADRANI)
+// HASSAS VE DOĞRU KIBLE BULUCU TAM EKRANI
+// (TRUE NORTH PUSULA + ±3° YEŞİL ONAY + HARİTA/SOKAK GÖRÜNÜMÜ + SABİT KADRAN)
 // ============================================================================
+
+enum _KibleBulucuModu { pusula, harita, sabitKadran }
 
 class KibleBulucuEkrani extends StatefulWidget {
   final IslamiTema tema;
@@ -4021,24 +4028,37 @@ class KibleBulucuEkrani extends StatefulWidget {
 class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
   Timer? _sensorTimer;
   double _cihazAcisi = 0.0;
+  bool _ilkAciAlindi = false;
   double _enlem = 41.0082;
   double _boylam = 28.9784;
   String _konumAdi = 'İstanbul / Fatih';
   double _kibleAcisi = 151.6;
   double _kabeMesafeKm = 2415.0;
-  double _manyetikSapma = 6.1;
-  double _manyetikSiddetUt = 46.5;
+  double _manyetikSapma = 6.2;
+  double _manyetikSiddetUt = 0.0;
   bool _kalibrasyonGerekli = false;
   bool _masaustuModu = true;
+  bool _dogrudanTrueNorth = false;
   double _egimPitch = 0.0;
   double _egimRoll = 0.0;
   bool _konumYukleniyor = false;
   bool _oncekiKibleDogrulandi = false;
 
+  // Sensör sağlık durumu ve alternatif modlar
+  bool _sensorSorunuVar = false;
+  String _sensorDurumKodu = 'checking';
+  _KibleBulucuModu _aktifMod = _KibleBulucuModu.pusula;
+  bool _kullaniciModSecti = false;
+
+  // Harita / Sokak Görünümü kontrolü
+  bool _haritaGenisKabeRotasi = false;
+  int _haritaZoom = 16;
+
   @override
   void initState() {
     super.initState();
     _varsayilanVakitleriYukle();
+    _manyetikSapmayiGuncelle();
     _konumuGuncelle();
     _sensoruBaslat();
   }
@@ -4049,8 +4069,8 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
       _enlem = kayitli.enlem;
       _boylam = kayitli.boylam;
       _konumAdi = kayitli.konumAdi;
-      _kibleAcisi = kayitli.kibleAcisiDerece;
-      _kabeMesafeKm = kayitli.kabeMesafeKm;
+      _kibleAcisi = NamazVeKonumServisi.kibleAcisiHesapla(_enlem, _boylam);
+      _kabeMesafeKm = NamazVeKonumServisi.kabeMesafeHesaplaKm(_enlem, _boylam);
     } else {
       _kibleAcisi = NamazVeKonumServisi.kibleAcisiHesapla(_enlem, _boylam);
       _kabeMesafeKm = NamazVeKonumServisi.kabeMesafeHesaplaKm(_enlem, _boylam);
@@ -4058,8 +4078,22 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
     _manyetikSapma = NamazVeKonumServisi.manyetikSapmaHesapla(_enlem, _boylam);
   }
 
+  Future<void> _manyetikSapmayiGuncelle() async {
+    final fallback = NamazVeKonumServisi.manyetikSapmaHesapla(_enlem, _boylam);
+    final nativeDecl = await CanliPusulaSensorServisi.nativeManyetikSapmaAl(_enlem, _boylam);
+    if (!mounted) return;
+    setState(() {
+      _manyetikSapma = nativeDecl ?? fallback;
+    });
+  }
+
+  double _enKisaAciFarki(double hedef, double mevcut) {
+    return ((hedef - mevcut + 540.0) % 360.0) - 180.0;
+  }
+
   void _sensoruBaslat() {
     CanliPusulaSensorServisi.sensorIzniIste();
+    _sensorTimer?.cancel();
     _sensorTimer = Timer.periodic(const Duration(milliseconds: 35), (_) {
       if (!mounted) return;
       final hamAci = CanliPusulaSensorServisi.cihazPusulaAcisiOku();
@@ -4069,39 +4103,66 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
       final masaustu = CanliPusulaSensorServisi.masaustuModundaMi();
       final pitch = CanliPusulaSensorServisi.egimPitchOku();
       final roll = CanliPusulaSensorServisi.egimRollOku();
+      final sensorSorunlu = CanliPusulaSensorServisi.sensorHataliVeyaSabitMi();
+      final durumKodu = CanliPusulaSensorServisi.sensorDurumKodu();
 
-      if (hamAci >= 0) {
-        // Eğer iOS CLHeading doğrudan True North veriyorsa sapmayı tekrar ekleme;
-        // Manyetik Kuzey geliyorsa Coğrafi Kuzey (True North) = Manyetik Kuzey + Manyetik Sapma
+      bool degisti = false;
+      double yeniAci = _cihazAcisi;
+
+      if (hamAci >= 0 && !hamAci.isNaN) {
+        // iOS CLHeading trueHeading zaten Gerçek Kuzey (True North) verir;
+        // Android / Manyetik Kuzey geldiğinde Gerçek Kuzey = Manyetik Kuzey + Manyetik Sapma (Declination)
         final gercekKuzeyAcisi = dogrudanTrueNorth
-            ? (hamAci + 360.0) % 360.0
-            : (hamAci + _manyetikSapma + 360.0) % 360.0;
+            ? (hamAci % 360.0 + 360.0) % 360.0
+            : ((hamAci + _manyetikSapma) % 360.0 + 360.0) % 360.0;
 
-        // UI için ekstra dairesel yumuşatma (Low-Pass Filter) - 0°/360° geçişinde atlama yapmaz
-        double farkAci = (gercekKuzeyAcisi - _cihazAcisi) % 360.0;
-        if (farkAci > 180.0) farkAci -= 360.0;
-        if (farkAci < -180.0) farkAci += 360.0;
-        final yumusatilmisAci = (_cihazAcisi + farkAci * 0.32 + 360.0) % 360.0;
+        if (!_ilkAciAlindi) {
+          yeniAci = gercekKuzeyAcisi;
+          _ilkAciAlindi = true;
+        } else {
+          final farkAci = _enKisaAciFarki(gercekKuzeyAcisi, _cihazAcisi);
+          yeniAci = (_cihazAcisi + farkAci * 0.30 + 360.0) % 360.0;
+        }
+        degisti = true;
 
+        // Telefonun üst kenarı Kıble açısıyla ±3.0° toleransla hizalandığında hafif titreşim (HapticFeedback)
+        // 4.5° histerezis ile sınırda tekrarlı titreşimi engeller
+        if (_aktifMod == _KibleBulucuModu.pusula && !sensorSorunlu) {
+          final fark = _enKisaAciFarki(_kibleAcisi, yeniAci).abs();
+          if (fark <= 3.0 && !_oncekiKibleDogrulandi) {
+            _oncekiKibleDogrulandi = true;
+            CanliPusulaSensorServisi.kibleDogrulandiTitresim();
+          } else if (fark > 4.5 && _oncekiKibleDogrulandi) {
+            _oncekiKibleDogrulandi = false;
+          }
+        }
+      }
+
+      // Donanımda hiç manyetometre yoksa kullanıcıyı bekletmeden Harita / Sokak Görünümü moduna öner/geçir
+      _KibleBulucuModu yeniMod = _aktifMod;
+      if (!_kullaniciModSecti &&
+          durumKodu == 'no_magnetometer' &&
+          _aktifMod == _KibleBulucuModu.pusula) {
+        yeniMod = _KibleBulucuModu.harita;
+        degisti = true;
+      }
+
+      if (degisti ||
+          sensorSorunlu != _sensorSorunuVar ||
+          durumKodu != _sensorDurumKodu ||
+          kalibrasyon != _kalibrasyonGerekli) {
         setState(() {
-          _cihazAcisi = yumusatilmisAci;
+          _cihazAcisi = yeniAci;
           if (siddet > 0) _manyetikSiddetUt = siddet;
           _kalibrasyonGerekli = kalibrasyon;
           _masaustuModu = masaustu;
+          _dogrudanTrueNorth = dogrudanTrueNorth;
           _egimPitch = pitch;
           _egimRoll = roll;
+          _sensorSorunuVar = sensorSorunlu;
+          _sensorDurumKodu = durumKodu;
+          _aktifMod = yeniMod;
         });
-
-        // Telefonun üst ucu (ahize kısmı) Kıble okuyla tam hizalandığında (±2 derece)
-        double fark = (_kibleAcisi - _cihazAcisi) % 360.0;
-        if (fark > 180.0) fark -= 360.0;
-        if (fark < -180.0) fark += 360.0;
-        final simdiDogrulandi = fark.abs() <= 2.0;
-
-        if (simdiDogrulandi && !_oncekiKibleDogrulandi) {
-          CanliPusulaSensorServisi.kibleDogrulandiTitresim();
-        }
-        _oncekiKibleDogrulandi = simdiDogrulandi;
       }
     });
   }
@@ -4110,17 +4171,22 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
     setState(() => _konumYukleniyor = true);
     try {
       final model = await NamazVeKonumServisi.gpsKonumundanVakitleriGetir();
-      if (mounted) {
-        setState(() {
-          _enlem = model.enlem;
-          _boylam = model.boylam;
-          _konumAdi = model.konumAdi;
-          _kibleAcisi = NamazVeKonumServisi.kibleAcisiHesapla(_enlem, _boylam);
-          _kabeMesafeKm = NamazVeKonumServisi.kabeMesafeHesaplaKm(_enlem, _boylam);
-          _manyetikSapma = NamazVeKonumServisi.manyetikSapmaHesapla(_enlem, _boylam);
-          _konumYukleniyor = false;
-        });
-      }
+      if (!mounted) return;
+      final fallbackDecl = NamazVeKonumServisi.manyetikSapmaHesapla(model.enlem, model.boylam);
+      final nativeDecl = await CanliPusulaSensorServisi.nativeManyetikSapmaAl(
+        model.enlem,
+        model.boylam,
+      );
+      if (!mounted) return;
+      setState(() {
+        _enlem = model.enlem;
+        _boylam = model.boylam;
+        _konumAdi = model.konumAdi;
+        _kibleAcisi = NamazVeKonumServisi.kibleAcisiHesapla(_enlem, _boylam);
+        _kabeMesafeKm = NamazVeKonumServisi.kabeMesafeHesaplaKm(_enlem, _boylam);
+        _manyetikSapma = nativeDecl ?? fallbackDecl;
+        _konumYukleniyor = false;
+      });
     } catch (_) {
       if (mounted) setState(() => _konumYukleniyor = false);
     }
@@ -4129,7 +4195,45 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
   @override
   void dispose() {
     _sensorTimer?.cancel();
+    CanliPusulaSensorServisi.sensorleriDurdur();
     super.dispose();
+  }
+
+  String _sensorUyariMetni(String dil) {
+    switch (_sensorDurumKodu) {
+      case 'no_magnetometer':
+        return Ceviri.sec(
+          dil,
+          tr: 'Bu cihazda manyetik pusula (manyetometre) sensörü bulunamadı. Doğru yön için Harita / Sokak Görünümü veya Sabit Kadran modunu kullanabilirsiniz.',
+          en: 'No magnetometer sensor was found on this device. Use Map / Street View or Fixed North-Up Dial mode to find Qibla accurately.',
+          de: 'Auf diesem Gerät wurde kein Magnetometer gefunden. Nutzen Sie die Kartenansicht oder die feste Nord-Skala.',
+          fr: 'Aucun capteur magnétomètre détecté sur cet appareil. Utilisez la vue Carte / Rue ou le Cadran Fixe (Nord en haut).',
+        );
+      case 'stuck':
+        return Ceviri.sec(
+          dil,
+          tr: 'Pusula sensörü sabit / donmuş değer veriyor. Telefonu havada 8 çizerek kalibre edin veya Harita / Sabit Kadran moduna geçin.',
+          en: 'Compass sensor is returning fixed/frozen readings. Calibrate in a figure-8 motion or switch to Map / Fixed Dial mode.',
+          de: 'Der Kompasssensor liefert eingefrorene Werte. Kalibrieren Sie mit einer Acht-Bewegung oder wechseln Sie zur Karte.',
+          fr: 'Le capteur boussole semble figé. Calibrez en faisant un 8 ou passez en mode Carte / Cadran Fixe.',
+        );
+      case 'abnormal_field':
+        return Ceviri.sec(
+          dil,
+          tr: 'Yakında güçlü manyetik parazit veya sensör sapması algılandı (${_manyetikSiddetUt.round()} µT). Metal/mıknatıslı kılıftan uzaklaşın veya Harita modunu kullanın.',
+          en: 'Strong magnetic interference or sensor fault detected (${_manyetikSiddetUt.round()} µT). Move away from metal/magnets or use Map mode.',
+          de: 'Starke magnetische Störung erkannt (${_manyetikSiddetUt.round()} µT). Entfernen Sie Metall/Magnete oder nutzen Sie die Karte.',
+          fr: 'Interférence magnétique forte détectée (${_manyetikSiddetUt.round()} µT). Éloignez les aimants ou utilisez le mode Carte.',
+        );
+      default:
+        return Ceviri.sec(
+          dil,
+          tr: 'Pusula sensöründen geçerli veri alınamıyor. Alternatif olarak Harita / Sokak Görünümü veya Sabit Kadran (Kuzey Yukarı) modunu kullanabilirsiniz.',
+          en: 'Unable to read valid compass sensor data. You can use Map / Street View or Fixed North-Up Dial mode instead.',
+          de: 'Keine gültigen Kompassdaten verfügbar. Nutzen Sie alternativ die Kartenansicht oder die feste Nord-Skala.',
+          fr: 'Impossible de lire des données de boussole valides. Utilisez le mode Carte / Rue ou Cadran Fixe.',
+        );
+    }
   }
 
   @override
@@ -4137,550 +4241,365 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
     final tema = widget.tema;
     final dil = widget.dil;
 
-    // Kıble açısı ile cihazın üst kısmının (ahize) baktığı Coğrafi Kuzey açısı arasındaki sapma
-    double sapma = (_kibleAcisi - _cihazAcisi) % 360.0;
-    if (sapma > 180.0) sapma -= 360.0;
-    if (sapma < -180.0) sapma += 360.0;
+    // En kısa açı farkı [-180°, +180°]: Pozitif -> Sağa çevir, Negatif -> Sola çevir
+    final double sapma = _enKisaAciFarki(_kibleAcisi, _cihazAcisi);
 
-    // ±2 derece hassas Kıble hizalaması
-    final bool kibleyeHizalandi = sapma.abs() <= 2.0;
-    const Color yemYesilArkaPlan = Color(0xFF0A6847);
-    const Color yemYesilKart = Color(0xFF0E8358);
-    const Color dogrulamaYesil = Color(0xFF2ECC71);
-    final Color anaVurgu = kibleyeHizalandi ? Colors.white : tema.vurguAltin;
+    // ±3.0 derece toleransla Kıble doğrulaması (yalnızca canlı pusula modunda ve sağlıklı sensörle)
+    final bool canliPusulaAktif = _aktifMod == _KibleBulucuModu.pusula && !_sensorSorunuVar && _ilkAciAlindi;
+    final bool kibleyeHizalandi = canliPusulaAktif && sapma.abs() <= 3.0;
+
+    const Color parlakYesil = Color(0xFF00E676);
+    const Color dogrulamaYesilKoyu = Color(0xFF0A6847);
+    const Color dogrulamaYesilKart = Color(0xFF0F7D55);
+
+    final Color anaVurgu = kibleyeHizalandi ? parlakYesil : tema.vurguAltin;
     final String yonKodu = NamazVeKonumServisi.yonKoduGetir(_kibleAcisi, dil);
     final String yonTamAdi = NamazVeKonumServisi.yonTamAdiGetir(_kibleAcisi, dil);
     final String sapmaIsaret = _manyetikSapma >= 0 ? '+' : '';
+    final String sapmaYonHarfi = _manyetikSapma >= 0
+        ? (dil == 'EN' ? 'E' : 'D')
+        : (dil == 'EN' ? 'W' : 'B');
 
     return Scaffold(
-      backgroundColor: kibleyeHizalandi ? yemYesilArkaPlan : tema.arkaPlan,
+      backgroundColor: kibleyeHizalandi ? dogrulamaYesilKoyu : tema.arkaPlan,
       appBar: AppBar(
         backgroundColor: kibleyeHizalandi
             ? const Color(0xFF075238)
             : (tema.karanlikMi ? tema.arkaPlan : const Color(0xFF0F3D2E)),
         elevation: 0,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: kibleyeHizalandi ? Colors.white : tema.vurguAltin),
+          icon: Icon(
+            Icons.arrow_back_ios_new_rounded,
+            color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+          ),
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(
           kibleyeHizalandi
-              ? (dil == 'EN'
-                  ? 'Top of Phone Points to Qibla'
-                  : 'Telefonunuzun Üst Kısmı Kıbleyi Gösteriyor')
-              : (dil == 'EN'
-                  ? 'Desktop Mode 100% True Qibla Compass'
-                  : dil == 'AR'
-                      ? 'بوصلة القبلة الدقيقة (وضع الطاولة)'
-                      : 'Masaüstü Modlu %100 Doğru Kıble Pusulası'),
+              ? Ceviri.sec(
+                  dil,
+                  tr: 'Kıble Yönü Doğru',
+                  en: 'Qibla Direction Correct',
+                  de: 'Qibla-Richtung korrekt',
+                  fr: 'Direction de la Qibla correcte',
+                )
+              : Ceviri.sec(
+                  dil,
+                  tr: 'Hassas Kıble Bulucu',
+                  en: 'Precision Qibla Finder',
+                  de: 'Präziser Qibla-Kompass',
+                  fr: 'Boussole Qibla Précise',
+                  ar: 'بوصلة القبلة الدقيقة',
+                ),
           style: TextStyle(
             fontFamily: 'Lora',
             color: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
             fontWeight: FontWeight.bold,
-            fontSize: 15.0,
+            fontSize: 16.5,
           ),
         ),
         actions: [
           IconButton(
-            tooltip: 'GPS Konumu Yenile',
+            tooltip: Ceviri.sec(dil, tr: 'GPS Konumu Yenile', en: 'Refresh GPS'),
             icon: _konumYukleniyor
                 ? SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: tema.vurguAltin),
+                    child: CircularProgressIndicator(strokeWidth: 2, color: anaVurgu),
                   )
-                : Icon(Icons.my_location_rounded, color: kibleyeHizalandi ? Colors.white : tema.vurguAltin),
+                : Icon(
+                    Icons.my_location_rounded,
+                    color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+                  ),
             onPressed: _konumYukleniyor ? null : _konumuGuncelle,
           ),
         ],
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // 1. ÜST İL / İLÇE KONUM VE MASAÜSTÜ MODU PANELİ
+              // 1. ÜST KONUM VE KIBLE ÖZET KARTI
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(13),
                 decoration: BoxDecoration(
-                  color: kibleyeHizalandi ? yemYesilKart : tema.kartRengi,
+                  color: kibleyeHizalandi ? dogrulamaYesilKart : tema.kartRengi,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: kibleyeHizalandi ? Colors.white : tema.vurguAltin.withValues(alpha: 0.38),
+                    color: kibleyeHizalandi
+                        ? parlakYesil
+                        : tema.vurguAltin.withValues(alpha: 0.36),
                     width: kibleyeHizalandi ? 2.0 : 1.0,
                   ),
                 ),
                 child: Column(
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Icon(Icons.location_on_rounded, size: 18, color: anaVurgu),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  _konumAdi,
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 14.5,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: _masaustuModu
-                                ? (kibleyeHizalandi
-                                    ? Colors.white.withValues(alpha: 0.22)
-                                    : dogrulamaYesil.withValues(alpha: 0.18))
-                                : Colors.orangeAccent.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: _masaustuModu
-                                  ? (kibleyeHizalandi ? Colors.white : dogrulamaYesil)
-                                  : Colors.orangeAccent,
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _masaustuModu ? Icons.table_restaurant_rounded : Icons.screen_rotation_rounded,
-                                size: 13,
-                                color: _masaustuModu
-                                    ? (kibleyeHizalandi ? Colors.white : dogrulamaYesil)
-                                    : Colors.orangeAccent,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                _masaustuModu
-                                    ? (dil == 'EN' ? 'Desktop Mode (Flat)' : 'Masaüstü Modu (Düz)')
-                                    : (dil == 'EN' ? 'Tilt Compensated 3D' : 'Eğim Telafili 3D Mod'),
-                                style: TextStyle(
-                                  color: _masaustuModu
-                                      ? (kibleyeHizalandi ? Colors.white : dogrulamaYesil)
-                                      : Colors.orangeAccent,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        // Kutu 1: Net Kıble Derecesi (Örn: 151.6° GD)
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
-                            decoration: BoxDecoration(
-                              color: kibleyeHizalandi
-                                  ? Colors.white.withValues(alpha: 0.15)
-                                  : anaVurgu.withValues(alpha: 0.13),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: anaVurgu.withValues(alpha: 0.3)),
-                            ),
-                            child: Column(
-                              children: [
-                                Text(
-                                  dil == 'EN' ? 'Qibla Angle' : 'Kıble Derecesi',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white70 : tema.ikincilYazi,
-                                    fontSize: 10.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${_kibleAcisi.toStringAsFixed(1)}° $yonKodu',
-                                  style: TextStyle(
-                                    color: anaVurgu,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13.5,
-                                  ),
-                                ),
-                                Text(
-                                  yonTamAdi,
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white70 : tema.ikincilYazi,
-                                    fontSize: 9.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        // Kutu 2: Kâbe'ye Kuş Uçuşu Mesafe (km)
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
-                            decoration: BoxDecoration(
-                              color: kibleyeHizalandi
-                                  ? Colors.white.withValues(alpha: 0.15)
-                                  : tema.arkaPlan.withValues(alpha: 0.45),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: anaVurgu.withValues(alpha: 0.22)),
-                            ),
-                            child: Column(
-                              children: [
-                                Text(
-                                  dil == 'EN' ? 'Distance to Kaaba' : 'Kâbe Mesafesi',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white70 : tema.ikincilYazi,
-                                    fontSize: 10.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${_kabeMesafeKm.round()} km',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13.5,
-                                  ),
-                                ),
-                                Text(
-                                  dil == 'EN' ? 'Great Circle' : 'Kuş Uçuşu',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white70 : tema.ikincilYazi,
-                                    fontSize: 9.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        // Kutu 3: Sensör Füzyonu & Sapma
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
-                            decoration: BoxDecoration(
-                              color: kibleyeHizalandi
-                                  ? Colors.white.withValues(alpha: 0.15)
-                                  : tema.arkaPlan.withValues(alpha: 0.45),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: anaVurgu.withValues(alpha: 0.22)),
-                            ),
-                            child: Column(
-                              children: [
-                                Text(
-                                  dil == 'EN' ? 'True North' : 'Sensör Füzyonu',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white70 : tema.ikincilYazi,
-                                    fontSize: 10.5,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '$sapmaIsaret${_manyetikSapma.toStringAsFixed(1)}° D',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white : dogrulamaYesil,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13.5,
-                                  ),
-                                ),
-                                Text(
-                                  'Eğim: ${_egimPitch.round()}°/${_egimRoll.round()}°',
-                                  style: TextStyle(
-                                    color: kibleyeHizalandi ? Colors.white70 : tema.ikincilYazi,
-                                    fontSize: 9.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // TELEFONUN ÜST UCU (AHİZE) HEDEF GÖSTERGESİ
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: kibleyeHizalandi
-                      ? Colors.white
-                      : tema.vurguAltin.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: kibleyeHizalandi ? Colors.white : tema.vurguAltin,
-                    width: 1.4,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.north_rounded,
-                      size: 16,
-                      color: kibleyeHizalandi ? yemYesilArkaPlan : tema.vurguAltin,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      kibleyeHizalandi
-                          ? 'TELEFONUNUZUN ÜST KISMI KIBLEYİ GÖSTERİYOR'
-                          : '▲ Telefonun Üst Ucu (Ahize): ${_cihazAcisi.toStringAsFixed(0)}°',
-                      style: TextStyle(
-                        color: kibleyeHizalandi ? yemYesilArkaPlan : tema.yaziRengi,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              // 2. BÜYÜK MASAÜSTÜ MODLU DÖNEN PUSULA KADRANI + ORTADAKİ BÜYÜK KÂBE/KIBLE OKU
-              Center(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  width: 296,
-                  height: 296,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: kibleyeHizalandi
-                            ? Colors.white.withValues(alpha: 0.45)
-                            : tema.vurguAltin.withValues(alpha: 0.14),
-                        blurRadius: kibleyeHizalandi ? 42 : 20,
-                        spreadRadius: kibleyeHizalandi ? 10 : 2,
-                      ),
-                    ],
-                  ),
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      // Dönen Pusula Kadranı (Gerçek Coğrafi Kuzey açısıyla döner)
-                      Transform.rotate(
-                        angle: -_cihazAcisi * (math.pi / 180.0),
-                        child: CustomPaint(
-                          size: const Size(296, 296),
-                          painter: _KibleDaireKadraniPainter(
-                            tema: tema,
-                            kibleAcisiDerece: _kibleAcisi,
-                            kibleyeHizalandi: kibleyeHizalandi,
-                          ),
-                        ),
-                      ),
-
-                      // Telefonun üst ucu (Ahize) sabit nişangah üçgeni
-                      Positioned(
-                        top: 2,
-                        child: Icon(
-                          Icons.arrow_drop_down_rounded,
-                          size: 40,
-                          color: kibleyeHizalandi ? Colors.white : tema.vurguAltin,
-                        ),
-                      ),
-
-                      // EKRANIN ORTASINDAKİ BÜYÜK KÂBE / KIBLE OKU
-                      // Telefon masada kendi etrafında döndürüldükçe bu büyük ok doğrudan gerçek Kâbe yönüne kilitli kalır!
-                      Transform.rotate(
-                        angle: sapma * (math.pi / 180.0),
-                        child: CustomPaint(
-                          size: const Size(210, 210),
-                          painter: _BuyukKibleOkuPainter(
-                            kibleyeHizalandi: kibleyeHizalandi,
-                            vurguAltin: tema.vurguAltin,
-                          ),
-                        ),
-                      ),
-
-                      // Ortadaki Kâbe Hizalama Çekirdeği
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        width: 72,
-                        height: 72,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: kibleyeHizalandi ? const Color(0xFF075238) : tema.kartRengi,
-                          border: Border.all(
-                            color: kibleyeHizalandi ? Colors.white : tema.vurguAltin,
-                            width: 2.8,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.35),
-                              blurRadius: 12,
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              kibleyeHizalandi ? Icons.verified_rounded : Icons.mosque_rounded,
-                              color: kibleyeHizalandi ? Colors.white : tema.vurguAltin,
-                              size: 26,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              kibleyeHizalandi
-                                  ? 'TAM HİZA'
-                                  : '${sapma.abs().toStringAsFixed(1)}°',
-                              style: TextStyle(
-                                color: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // 3. KIBLE YÖNÜ DOĞRULAMA BANNERI (±2° YEMYEŞİL ONAY VE MESAJ)
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 220),
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                decoration: BoxDecoration(
-                  color: kibleyeHizalandi ? Colors.white : tema.kartRengi,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: kibleyeHizalandi ? Colors.white : tema.vurguAltin.withValues(alpha: 0.4),
-                    width: kibleyeHizalandi ? 2.2 : 1.0,
-                  ),
-                  boxShadow: kibleyeHizalandi
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.2),
-                            blurRadius: 14,
-                            offset: const Offset(0, 4),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      kibleyeHizalandi ? Icons.check_circle_rounded : Icons.explore_rounded,
-                      color: kibleyeHizalandi ? yemYesilArkaPlan : tema.vurguAltin,
-                      size: 26,
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        kibleyeHizalandi
-                            ? (dil == 'EN'
-                                ? 'Telefonunuzun Üst Kısmı Kıbleyi Gösteriyor (${_kibleAcisi.toStringAsFixed(1)}° $yonKodu)'
-                                : 'Telefonunuzun Üst Kısmı Kıbleyi Gösteriyor')
-                            : (dil == 'EN'
-                                ? 'Follow the Gold Qibla Arrow — Turn phone ${sapma.abs().toStringAsFixed(1)}° ${sapma > 0 ? "Right ↻" : "Left ↺"}'
-                                : 'Ortadaki Büyük Kıble Okunu Takip Edin — Telefonu ${sapma.abs().toStringAsFixed(1)}° ${sapma > 0 ? "Sağa ↻" : "Sola ↺"} çevirin'),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: kibleyeHizalandi ? yemYesilArkaPlan : tema.yaziRengi,
-                          fontWeight: FontWeight.bold,
-                          fontSize: kibleyeHizalandi ? 14.8 : 13.5,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // 4. MASAÜSTÜ MODU VE SENSÖR FÜZYONU AÇIKLAMA KARTI
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: kibleyeHizalandi ? yemYesilKart : tema.kartRengi,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: _kalibrasyonGerekli
-                        ? Colors.orangeAccent.withValues(alpha: 0.7)
-                        : (kibleyeHizalandi ? Colors.white54 : tema.vurguAltin.withValues(alpha: 0.25)),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          _kalibrasyonGerekli
-                              ? Icons.compass_calibration_rounded
-                              : Icons.sensors_rounded,
-                          size: 19,
-                          color: _kalibrasyonGerekli
-                              ? Colors.orangeAccent
-                              : (kibleyeHizalandi ? Colors.white : tema.vurguAltin),
-                        ),
-                        const SizedBox(width: 8),
+                        Icon(Icons.location_on_rounded, size: 18, color: anaVurgu),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            dil == 'EN'
-                                ? 'Desktop Mode & Sensor Fusion Guide'
-                                : 'Masaüstü Modu & Sensör Füzyonu Kılavuzu',
+                            _konumAdi,
                             style: TextStyle(
                               color: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
                               fontWeight: FontWeight.bold,
-                              fontSize: 13,
+                              fontSize: 14.5,
                             ),
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                           decoration: BoxDecoration(
-                            color: (_kalibrasyonGerekli ? Colors.orangeAccent : dogrulamaYesil)
-                                .withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(8),
+                            color: (_sensorSorunuVar
+                                    ? Colors.orangeAccent
+                                    : (kibleyeHizalandi ? parlakYesil : const Color(0xFF2ECC71)))
+                                .withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: _sensorSorunuVar
+                                  ? Colors.orangeAccent
+                                  : (kibleyeHizalandi ? parlakYesil : const Color(0xFF2ECC71)),
+                              width: 1.0,
+                            ),
                           ),
                           child: Text(
-                            '${_manyetikSiddetUt.toStringAsFixed(0)} µT',
+                            _sensorSorunuVar
+                                ? Ceviri.sec(dil, tr: 'Sensör Uyarısı', en: 'Sensor Warning')
+                                : (_dogrudanTrueNorth
+                                    ? 'True North'
+                                    : 'True North ($sapmaIsaret${_manyetikSapma.toStringAsFixed(1)}° $sapmaYonHarfi)'),
                             style: TextStyle(
-                              color: _kalibrasyonGerekli
+                              color: _sensorSorunuVar
                                   ? Colors.orangeAccent
-                                  : (kibleyeHizalandi ? Colors.white : dogrulamaYesil),
-                              fontSize: 10.5,
+                                  : (kibleyeHizalandi ? parlakYesil : const Color(0xFF2ECC71)),
+                              fontSize: 10,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '• Telefonu veya tableti masaya düz koyduğunuzda ortadaki Büyük Kıble Oku doğrudan gerçek Kâbe yönünü (${_kibleAcisi.toStringAsFixed(1)}° $yonTamAdi) gösterir.\n'
-                      '• Cihazı masada kendi etrafında çevirdikçe ok sabit olarak Kâbe\'ye bakmaya devam eder.\n'
-                      '• Telefonun üst ucu (ahize kısmı) Kıble okuyla tam hizalandığında (±2°) ekran yemyeşil olur ve titreşim verir.',
-                      style: TextStyle(
-                        color: kibleyeHizalandi ? Colors.white.withValues(alpha: 0.9) : tema.ikincilYazi,
-                        fontSize: 11.5,
-                        height: 1.45,
-                      ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _kibleOzetKutu(
+                            baslik: Ceviri.sec(dil, tr: 'Kıble Açısı', en: 'Qibla Angle'),
+                            deger: '${_kibleAcisi.toStringAsFixed(1)}° $yonKodu',
+                            alt: yonTamAdi,
+                            vurgu: anaVurgu,
+                            hizali: kibleyeHizalandi,
+                            tema: tema,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _kibleOzetKutu(
+                            baslik: Ceviri.sec(dil, tr: 'Kâbe Mesafesi', en: 'Distance'),
+                            deger: '${_kabeMesafeKm.round()} km',
+                            alt: Ceviri.sec(dil, tr: 'Kuş Uçuşu', en: 'Great Circle'),
+                            vurgu: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
+                            hizali: kibleyeHizalandi,
+                            tema: tema,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _kibleOzetKutu(
+                            baslik: _aktifMod == _KibleBulucuModu.pusula
+                                ? Ceviri.sec(dil, tr: 'Cihaz Yönü', en: 'Heading')
+                                : Ceviri.sec(dil, tr: 'Manyetik Sapma', en: 'Declination'),
+                            deger: _aktifMod == _KibleBulucuModu.pusula && _ilkAciAlindi && !_sensorSorunuVar
+                                ? '${_cihazAcisi.toStringAsFixed(0)}°'
+                                : '$sapmaIsaret${_manyetikSapma.toStringAsFixed(1)}°',
+                            alt: _aktifMod == _KibleBulucuModu.pusula
+                                ? (_masaustuModu
+                                    ? Ceviri.sec(dil, tr: 'Düz Tutuş', en: 'Flat')
+                                    : '${_egimPitch.round()}°/${_egimRoll.round()}°')
+                                : Ceviri.sec(dil, tr: 'Gerçek Kuzey', en: 'True North'),
+                            vurgu: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+                            hizali: kibleyeHizalandi,
+                            tema: tema,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 12),
+
+              // 2. 3 MODLU SEÇİCİ (CANLI PUSULA | HARİTA / SOKAK | SABİT KADRAN)
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: kibleyeHizalandi ? dogrulamaYesilKart : tema.kartRengi,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: kibleyeHizalandi
+                        ? parlakYesil.withValues(alpha: 0.65)
+                        : tema.vurguAltin.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    _modSeciciSekme(
+                      mod: _KibleBulucuModu.pusula,
+                      ikon: Icons.explore_rounded,
+                      etiket: Ceviri.sec(dil, tr: 'Pusula', en: 'Compass', de: 'Kompass', fr: 'Boussole'),
+                      tema: tema,
+                      hizali: kibleyeHizalandi,
+                    ),
+                    _modSeciciSekme(
+                      mod: _KibleBulucuModu.harita,
+                      ikon: Icons.map_rounded,
+                      etiket: Ceviri.sec(dil, tr: 'Harita / Sokak', en: 'Map / Street', de: 'Karte / Straße', fr: 'Carte / Rue'),
+                      tema: tema,
+                      hizali: kibleyeHizalandi,
+                    ),
+                    _modSeciciSekme(
+                      mod: _KibleBulucuModu.sabitKadran,
+                      ikon: Icons.north_rounded,
+                      etiket: Ceviri.sec(dil, tr: 'Sabit Kadran', en: 'Fixed Dial', de: 'Nord-Skala', fr: 'Cadran Fixe'),
+                      tema: tema,
+                      hizali: kibleyeHizalandi,
+                    ),
+                  ],
+                ),
+              ),
+
+              // 3. MANYETOMETRE YOK / HATALI / SABİT SENSÖR UYARI KARTI
+              if (_sensorSorunuVar) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF3B240C).withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.orangeAccent, width: 1.3),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 22),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              Ceviri.sec(
+                                dil,
+                                tr: 'Manyetik Pusula Sensörü Uyarısı',
+                                en: 'Compass Sensor Warning',
+                                de: 'Kompasssensor-Warnung',
+                                fr: 'Alerte Capteur Boussole',
+                              ),
+                              style: const TextStyle(
+                                color: Colors.orangeAccent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _sensorUyariMetni(dil),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.orangeAccent,
+                                foregroundColor: const Color(0xFF1A1206),
+                                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () {
+                                setState(() {
+                                  _kullaniciModSecti = true;
+                                  _aktifMod = _KibleBulucuModu.harita;
+                                });
+                              },
+                              icon: const Icon(Icons.map_rounded, size: 16),
+                              label: Text(
+                                Ceviri.sec(dil, tr: 'Harita ile Bul', en: 'Use Map'),
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.orangeAccent,
+                                side: const BorderSide(color: Colors.orangeAccent),
+                                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              onPressed: () {
+                                setState(() {
+                                  _kullaniciModSecti = true;
+                                  _aktifMod = _KibleBulucuModu.sabitKadran;
+                                });
+                              },
+                              icon: const Icon(Icons.north_rounded, size: 16),
+                              label: Text(
+                                Ceviri.sec(dil, tr: 'Sabit Kadran', en: 'Fixed Dial'),
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+
+              // 4. AKTİF MOD İÇERİĞİ
+              if (_aktifMod == _KibleBulucuModu.pusula)
+                _canliPusulaGorunumu(
+                  tema: tema,
+                  dil: dil,
+                  sapma: sapma,
+                  kibleyeHizalandi: kibleyeHizalandi,
+                  parlakYesil: parlakYesil,
+                  dogrulamaYesilKoyu: dogrulamaYesilKoyu,
+                  yonKodu: yonKodu,
+                  yonTamAdi: yonTamAdi,
+                )
+              else if (_aktifMod == _KibleBulucuModu.harita)
+                _haritaSokakGorunumu(
+                  tema: tema,
+                  dil: dil,
+                  yonKodu: yonKodu,
+                  yonTamAdi: yonTamAdi,
+                )
+              else
+                _sabitKadranGorunumu(
+                  tema: tema,
+                  dil: dil,
+                  yonKodu: yonKodu,
+                  yonTamAdi: yonTamAdi,
+                ),
+
+              const SizedBox(height: 14),
 
               // 5. SENSÖR SAPMALARINA KARŞI KLASİK PUSULA TEYİT UYARI NOTU
               Container(
@@ -4689,11 +4608,11 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
                 decoration: BoxDecoration(
                   color: kibleyeHizalandi
                       ? Colors.white.withValues(alpha: 0.14)
-                      : tema.kartRengi.withValues(alpha: 0.88),
+                      : tema.kartRengi.withValues(alpha: 0.9),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: kibleyeHizalandi
-                        ? Colors.white54
+                        ? parlakYesil.withValues(alpha: 0.7)
                         : tema.vurguAltin.withValues(alpha: 0.38),
                     width: 1.0,
                   ),
@@ -4706,7 +4625,7 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
                       child: Icon(
                         Icons.info_outline_rounded,
                         size: 18,
-                        color: kibleyeHizalandi ? Colors.white : tema.vurguAltin,
+                        color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -4721,7 +4640,7 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
                         ),
                         style: TextStyle(
                           color: kibleyeHizalandi
-                              ? Colors.white.withValues(alpha: 0.95)
+                              ? Colors.white.withValues(alpha: 0.96)
                               : tema.yaziRengi.withValues(alpha: 0.92),
                           fontSize: 12,
                           height: 1.45,
@@ -4738,94 +4657,1097 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
       ),
     );
   }
+
+  Widget _kibleOzetKutu({
+    required String baslik,
+    required String deger,
+    required String alt,
+    required Color vurgu,
+    required bool hizali,
+    required IslamiTema tema,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+      decoration: BoxDecoration(
+        color: hizali ? Colors.white.withValues(alpha: 0.14) : tema.arkaPlan.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: hizali ? Colors.white30 : tema.vurguAltin.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        children: [
+          Text(
+            baslik,
+            style: TextStyle(
+              color: hizali ? Colors.white70 : tema.ikincilYazi,
+              fontSize: 10,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            deger,
+            style: TextStyle(
+              color: vurgu,
+              fontWeight: FontWeight.bold,
+              fontSize: 13.5,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          Text(
+            alt,
+            style: TextStyle(
+              color: hizali ? Colors.white70 : tema.ikincilYazi,
+              fontSize: 9.5,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _modSeciciSekme({
+    required _KibleBulucuModu mod,
+    required IconData ikon,
+    required String etiket,
+    required IslamiTema tema,
+    required bool hizali,
+  }) {
+    final secili = _aktifMod == mod;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() {
+            _kullaniciModSecti = true;
+            _aktifMod = mod;
+          });
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+          decoration: BoxDecoration(
+            color: secili
+                ? (hizali ? const Color(0xFF00E676) : tema.vurguAltin)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                ikon,
+                size: 15,
+                color: secili
+                    ? const Color(0xFF072217)
+                    : (hizali ? Colors.white : tema.yaziRengi),
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  etiket,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.bold,
+                    color: secili
+                        ? const Color(0xFF072217)
+                        : (hizali ? Colors.white : tema.yaziRengi),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // MOD 1: CANLI KIBLE PUSULASI (-heading * pi / 180 KADRAN + SABİT KÂBE İKONU)
+  // --------------------------------------------------------------------------
+  Widget _canliPusulaGorunumu({
+    required IslamiTema tema,
+    required String dil,
+    required double sapma,
+    required bool kibleyeHizalandi,
+    required Color parlakYesil,
+    required Color dogrulamaYesilKoyu,
+    required String yonKodu,
+    required String yonTamAdi,
+  }) {
+    // Kadran cihazın pusula açısına göre -heading * pi / 180 döner;
+    // Kâbe ikonu kadran üzerinde tam qiblaAngle (_kibleAcisi) açısına sabitlenmiştir.
+    final double kadranDonusRadyan = -_cihazAcisi * (math.pi / 180.0);
+
+    return Column(
+      children: [
+        // YAŞLI DOSTU BÜYÜK VE NET ONAY / YÖNLENDİRME BANNERI (±3° PARLAK YEŞİL)
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          decoration: BoxDecoration(
+            color: kibleyeHizalandi ? parlakYesil : tema.kartRengi,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: kibleyeHizalandi ? Colors.white : tema.vurguAltin.withValues(alpha: 0.45),
+              width: kibleyeHizalandi ? 2.2 : 1.2,
+            ),
+            boxShadow: kibleyeHizalandi
+                ? [
+                    BoxShadow(
+                      color: parlakYesil.withValues(alpha: 0.42),
+                      blurRadius: 22,
+                      spreadRadius: 2,
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                kibleyeHizalandi
+                    ? Icons.check_circle_rounded
+                    : (sapma > 0 ? Icons.rotate_right_rounded : Icons.rotate_left_rounded),
+                color: kibleyeHizalandi ? const Color(0xFF06321F) : tema.vurguAltin,
+                size: 30,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Text(
+                      kibleyeHizalandi
+                          ? Ceviri.sec(
+                              dil,
+                              tr: 'Kıble Yönü Doğru',
+                              en: 'Qibla Direction Correct',
+                              de: 'Qibla-Richtung korrekt',
+                              fr: 'Direction de la Qibla correcte',
+                              ar: 'اتجاه القبلة صحيح',
+                            )
+                          : (!_ilkAciAlindi
+                              ? Ceviri.sec(
+                                  dil,
+                                  tr: 'Pusula Sensörü Hazırlanıyor...',
+                                  en: 'Initializing Compass Sensor...',
+                                )
+                              : Ceviri.sec(
+                                  dil,
+                                  tr: sapma > 0
+                                      ? 'Telefonu Sağa Çevirin ↻ (${sapma.abs().round()}°)'
+                                      : 'Telefonu Sola Çevirin ↺ (${sapma.abs().round()}°)',
+                                  en: sapma > 0
+                                      ? 'Turn Phone Right ↻ (${sapma.abs().round()}°)'
+                                      : 'Turn Phone Left ↺ (${sapma.abs().round()}°)',
+                                  de: sapma > 0
+                                      ? 'Nach rechts drehen ↻ (${sapma.abs().round()}°)'
+                                      : 'Nach links drehen ↺ (${sapma.abs().round()}°)',
+                                  fr: sapma > 0
+                                      ? 'Tournez à droite ↻ (${sapma.abs().round()}°)'
+                                      : 'Tournez à gauche ↺ (${sapma.abs().round()}°)',
+                                )),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: kibleyeHizalandi ? const Color(0xFF052E1C) : tema.yaziRengi,
+                        fontWeight: FontWeight.w900,
+                        fontSize: kibleyeHizalandi ? 19.0 : 15.5,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      kibleyeHizalandi
+                          ? Ceviri.sec(
+                              dil,
+                              tr: 'Kâbe simgesi üst çizgiyle hizalandı • ${_kibleAcisi.toStringAsFixed(1)}° $yonKodu',
+                              en: 'Kaaba icon aligned with top line • ${_kibleAcisi.toStringAsFixed(1)}° $yonKodu',
+                            )
+                          : Ceviri.sec(
+                              dil,
+                              tr: 'Kâbe simgesini yukarıdaki çizgiye getirin — yeşil olduğunda durun',
+                              en: 'Align the Kaaba icon with the top center line until it turns green',
+                            ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: kibleyeHizalandi
+                            ? const Color(0xFF073E27)
+                            : tema.ikincilYazi,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        // PUSULA KADRANI + ÜST ORTA HİZALAMA ÇİZGİSİ + KADRAN ÜZERİNDE SABİT KÂBE İKONU
+        Center(
+          child: SizedBox(
+            width: 316,
+            height: 326,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                // 1. Dönen Pusula Kadranı + Kâbe İkonu (-heading * pi / 180)
+                Positioned(
+                  top: 20,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    width: 296,
+                    height: 296,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: kibleyeHizalandi
+                              ? parlakYesil.withValues(alpha: 0.55)
+                              : tema.vurguAltin.withValues(alpha: 0.16),
+                          blurRadius: kibleyeHizalandi ? 38 : 18,
+                          spreadRadius: kibleyeHizalandi ? 8 : 2,
+                        ),
+                      ],
+                    ),
+                    child: Transform.rotate(
+                      angle: kadranDonusRadyan,
+                      child: CustomPaint(
+                        size: const Size(296, 296),
+                        painter: _KibleDaireKadraniPainter(
+                          tema: tema,
+                          kibleAcisiDerece: _kibleAcisi,
+                          kibleyeHizalandi: kibleyeHizalandi,
+                          kabeIkonDuzeltmeRadyan: -kadranDonusRadyan,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                // 2. SABİT ÜST ORTA ÇİZGİ (TELEFONUN ÜST UCU / HİZALAMA NİŞANGAHI)
+                // Kıble yönü ±3° tuttuğunda parlak yeşile döner!
+                Positioned(
+                  top: 0,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+                          border: Border.all(color: Colors.white, width: 2),
+                          boxShadow: [
+                            BoxShadow(
+                              color: (kibleyeHizalandi ? parlakYesil : tema.vurguAltin)
+                                  .withValues(alpha: 0.7),
+                              blurRadius: kibleyeHizalandi ? 14 : 6,
+                            ),
+                          ],
+                        ),
+                      ),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        width: kibleyeHizalandi ? 5.5 : 4.0,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+                          borderRadius: BorderRadius.circular(4),
+                          boxShadow: [
+                            BoxShadow(
+                              color: (kibleyeHizalandi ? parlakYesil : tema.vurguAltin)
+                                  .withValues(alpha: 0.65),
+                              blurRadius: kibleyeHizalandi ? 14 : 4,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // 3. ORTA ÇEKİRDEK (TAM HİZA ONAYI VEYA KALAN SAPMA)
+                Positioned(
+                  top: 132,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: kibleyeHizalandi ? dogrulamaYesilKoyu : tema.kartRengi,
+                      border: Border.all(
+                        color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+                        width: 2.8,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          kibleyeHizalandi ? Icons.check_rounded : Icons.mosque_rounded,
+                          color: kibleyeHizalandi ? parlakYesil : tema.vurguAltin,
+                          size: 27,
+                        ),
+                        Text(
+                          kibleyeHizalandi
+                              ? Ceviri.sec(dil, tr: 'DOĞRU', en: 'OK')
+                              : '${sapma.abs().toStringAsFixed(0)}°',
+                          style: TextStyle(
+                            color: kibleyeHizalandi ? Colors.white : tema.yaziRengi,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // KALİBRASYON & MANYETİK ALAN BİLGİSİ
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: kibleyeHizalandi ? Colors.white.withValues(alpha: 0.12) : tema.kartRengi,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _kalibrasyonGerekli
+                  ? Colors.orangeAccent.withValues(alpha: 0.7)
+                  : (kibleyeHizalandi
+                      ? parlakYesil.withValues(alpha: 0.6)
+                      : tema.vurguAltin.withValues(alpha: 0.25)),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _kalibrasyonGerekli ? Icons.compass_calibration_rounded : Icons.sensors_rounded,
+                size: 20,
+                color: _kalibrasyonGerekli
+                    ? Colors.orangeAccent
+                    : (kibleyeHizalandi ? parlakYesil : tema.vurguAltin),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _kalibrasyonGerekli
+                      ? Ceviri.sec(
+                          dil,
+                          tr: 'Kalibrasyon önerilir: Telefonu havada birkaç kez 8 şeklinde çevirin ve metal/mıknatıstan uzak tutun.',
+                          en: 'Calibration recommended: Move your phone in a figure-8 motion away from metal or magnets.',
+                        )
+                      : Ceviri.sec(
+                          dil,
+                          tr: 'Gerçek Kuzey sapması (${_manyetikSapma >= 0 ? "+" : ""}${_manyetikSapma.toStringAsFixed(1)}°) uygulandı • Kıble: ${_kibleAcisi.toStringAsFixed(1)}° $yonTamAdi',
+                          en: 'True North declination (${_manyetikSapma >= 0 ? "+" : ""}${_manyetikSapma.toStringAsFixed(1)}°) applied • Qibla: ${_kibleAcisi.toStringAsFixed(1)}° $yonTamAdi',
+                        ),
+                  style: TextStyle(
+                    color: kibleyeHizalandi ? Colors.white : tema.ikincilYazi,
+                    fontSize: 11.5,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+              if (_manyetikSiddetUt > 0) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: (_kalibrasyonGerekli ? Colors.orangeAccent : parlakYesil)
+                        .withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${_manyetikSiddetUt.round()} µT',
+                    style: TextStyle(
+                      color: _kalibrasyonGerekli
+                          ? Colors.orangeAccent
+                          : (kibleyeHizalandi ? parlakYesil : const Color(0xFF2ECC71)),
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // MOD 2: HARİTA / SOKAK GÖRÜNÜMÜ İLE KIBLE BUL (KONUM -> KÂBE 21.4225, 39.8262)
+  // --------------------------------------------------------------------------
+  Widget _haritaSokakGorunumu({
+    required IslamiTema tema,
+    required String dil,
+    required String yonKodu,
+    required String yonTamAdi,
+  }) {
+    final int aktifZoom = _haritaGenisKabeRotasi ? 4 : _haritaZoom;
+    return Column(
+      children: [
+        // Görünüm Modu (Sokak Görünümü Yakın vs Kâbe Rotası Geniş) + Zoom Butonları
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: !_haritaGenisKabeRotasi ? tema.vurguAltin : tema.kartRengi,
+                  foregroundColor: !_haritaGenisKabeRotasi ? tema.arkaPlan : tema.yaziRengi,
+                  padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                    side: BorderSide(color: tema.vurguAltin.withValues(alpha: 0.4)),
+                  ),
+                ),
+                onPressed: () => setState(() => _haritaGenisKabeRotasi = false),
+                icon: const Icon(Icons.location_city_rounded, size: 16),
+                label: Text(
+                  Ceviri.sec(dil, tr: 'Sokak Görünümü', en: 'Street View'),
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _haritaGenisKabeRotasi ? tema.vurguAltin : tema.kartRengi,
+                  foregroundColor: _haritaGenisKabeRotasi ? tema.arkaPlan : tema.yaziRengi,
+                  padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                    side: BorderSide(color: tema.vurguAltin.withValues(alpha: 0.4)),
+                  ),
+                ),
+                onPressed: () => setState(() => _haritaGenisKabeRotasi = true),
+                icon: const Icon(Icons.public_rounded, size: 16),
+                label: Text(
+                  Ceviri.sec(dil, tr: 'Kâbe Rotası', en: 'Kaaba Route'),
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // Harita Kartı (OpenStreetMap Karoları + Büyük Daire Kıble Çizgisi + Çevrimdışı Yedek Izgara)
+        Container(
+          height: 330,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A241A),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.55), width: 1.5),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: _KibleHaritaKaroKatmani(
+                  kullaniciEnlem: _enlem,
+                  kullaniciBoylam: _boylam,
+                  kibleAcisi: _kibleAcisi,
+                  zoom: aktifZoom,
+                  genisKabeRotasi: _haritaGenisKabeRotasi,
+                  vurguAltin: tema.vurguAltin,
+                ),
+              ),
+              // Kuzey Rozeti
+              Positioned(
+                top: 10,
+                left: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC061610),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.6)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.north_rounded, size: 14, color: Colors.redAccent),
+                      const SizedBox(width: 4),
+                      Text(
+                        'K (N) Yukarı • ${_kibleAcisi.toStringAsFixed(1)}° $yonKodu',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              // Yakınlaştır / Uzaklaştır (Sokak Görünümünde)
+              if (!_haritaGenisKabeRotasi)
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Column(
+                    children: [
+                      _haritaZoomButon(Icons.add_rounded, () {
+                        if (_haritaZoom < 18) setState(() => _haritaZoom++);
+                      }, tema),
+                      const SizedBox(height: 6),
+                      _haritaZoomButon(Icons.remove_rounded, () {
+                        if (_haritaZoom > 11) setState(() => _haritaZoom--);
+                      }, tema),
+                    ],
+                  ),
+                ),
+              // Alt Bilgi Şeridi
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9061610),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF00E676).withValues(alpha: 0.65)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.timeline_rounded, color: Color(0xFF00E676), size: 16),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${_enlem.toStringAsFixed(4)}, ${_boylam.toStringAsFixed(4)} → Kâbe (21.4225, 39.8262)',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const Text(
+                        '© OSM',
+                        style: TextStyle(color: Colors.white60, fontSize: 9),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tema.kartRengi,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.3)),
+          ),
+          child: Text(
+            Ceviri.sec(
+              dil,
+              tr: '• Sensör gerektirmez: Yeşil çizgi bulunduğunuz noktadan doğrudan Kâbe-i Muazzama’ya (21.4225, 39.8262) uzanır.\n'
+                  '• Sokak Görünümü modunda haritadaki cadde ve binaları çevrenizle eşleştirerek ${_kibleAcisi.toStringAsFixed(1)}° ($yonTamAdi) yönünü kolayca bulabilirsiniz.',
+              en: '• No compass sensor required: The green line points directly from your location to the Kaaba (21.4225, 39.8262).\n'
+                  '• Match nearby streets and buildings on Street View to face ${_kibleAcisi.toStringAsFixed(1)}° ($yonTamAdi) accurately.',
+            ),
+            style: TextStyle(color: tema.ikincilYazi, fontSize: 11.5, height: 1.45),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _haritaZoomButon(IconData icon, VoidCallback onTap, IslamiTema tema) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: const Color(0xD9061610),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.6)),
+        ),
+        child: Icon(icon, color: Colors.white, size: 20),
+      ),
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // MOD 3: SABİT KADRAN (KUZEY YUKARI — SENSÖRSÜZ + GÜNEŞ YÖNÜ İPUCU)
+  // --------------------------------------------------------------------------
+  Widget _sabitKadranGorunumu({
+    required IslamiTema tema,
+    required String dil,
+    required String yonKodu,
+    required String yonTamAdi,
+  }) {
+    final gunes = NamazVeKonumServisi.gunesKonumuHesapla(_enlem, _boylam, DateTime.now());
+    final bool gunesUfukta = gunes.yukseklikDerece > 0.5;
+    final double gunesKibleFark = _enKisaAciFarki(_kibleAcisi, gunes.azimutDerece);
+
+    return Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: tema.kartRengi,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.45)),
+          ),
+          child: Column(
+            children: [
+              Text(
+                Ceviri.sec(
+                  dil,
+                  tr: 'Sabit Kadran (Gerçek Kuzey Yukarı • 0°)',
+                  en: 'Fixed Dial (True North Up • 0°)',
+                ),
+                style: TextStyle(
+                  color: tema.vurguAltin,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13.5,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                Ceviri.sec(
+                  dil,
+                  tr: 'Kuzey (K) yönünü bildiğinizde kadranı Kuzey’e hizalayın; Kâbe ${_kibleAcisi.toStringAsFixed(1)}° ($yonTamAdi) yönündedir.',
+                  en: 'Align the top (N) toward True North; the Kaaba is at ${_kibleAcisi.toStringAsFixed(1)}° ($yonTamAdi).',
+                ),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: tema.yaziRengi, fontSize: 12, height: 1.35),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        Center(
+          child: SizedBox(
+            width: 296,
+            height: 296,
+            child: CustomPaint(
+              size: const Size(296, 296),
+              painter: _KibleDaireKadraniPainter(
+                tema: tema,
+                kibleAcisiDerece: _kibleAcisi,
+                kibleyeHizalandi: false,
+                kabeIkonDuzeltmeRadyan: 0.0,
+                gunesAzimutDerece: gunesUfukta ? gunes.azimutDerece : null,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tema.kartRengi,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.3)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                gunesUfukta ? Icons.wb_sunny_rounded : Icons.nights_stay_rounded,
+                color: gunesUfukta ? Colors.amberAccent : tema.vurguAltin,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  gunesUfukta
+                      ? Ceviri.sec(
+                          dil,
+                          tr: 'Güneş Yardımı: Güneş şu an ${gunes.azimutDerece.round()}° yönünde. Kıble (${_kibleAcisi.toStringAsFixed(1)}° $yonKodu), Güneş’in ${gunesKibleFark.abs().round()}° ${gunesKibleFark >= 0 ? "sağında" : "solunda"} kalıyor.',
+                          en: 'Sun Guide: The Sun is currently at ${gunes.azimutDerece.round()}°. Qibla (${_kibleAcisi.toStringAsFixed(1)}° $yonKodu) is ${gunesKibleFark.abs().round()}° to the ${gunesKibleFark >= 0 ? "right" : "left"} of the Sun.',
+                        )
+                      : Ceviri.sec(
+                          dil,
+                          tr: 'Güneş battığı için sokak ve binalara göre yön bulmak üzere "Harita / Sokak" sekmesini kullanabilirsiniz.',
+                          en: 'Since the Sun is below the horizon, use the "Map / Street" tab to align using nearby streets and buildings.',
+                        ),
+                  style: TextStyle(color: tema.ikincilYazi, fontSize: 11.5, height: 1.4),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-/// Ekranın ortasında doğrudan gerçek Kıble yönünü gösteren Büyük Kâbe/Kıble Oku
-class _BuyukKibleOkuPainter extends CustomPainter {
-  final bool kibleyeHizalandi;
+/// OpenStreetMap Karoları + Kullanıcının Konumundan Kâbe'ye (21.4225, 39.8262) Büyük Daire Çizgisi
+class _KibleHaritaKaroKatmani extends StatelessWidget {
+  final double kullaniciEnlem;
+  final double kullaniciBoylam;
+  final double kibleAcisi;
+  final int zoom;
+  final bool genisKabeRotasi;
   final Color vurguAltin;
 
-  _BuyukKibleOkuPainter({
-    required this.kibleyeHizalandi,
+  const _KibleHaritaKaroKatmani({
+    required this.kullaniciEnlem,
+    required this.kullaniciBoylam,
+    required this.kibleAcisi,
+    required this.zoom,
+    required this.genisKabeRotasi,
+    required this.vurguAltin,
+  });
+
+  static Offset _latLonToWorldPixel(double lat, double lon, int z) {
+    final double clampedLat = lat.clamp(-85.0511, 85.0511);
+    final double n = math.pow(2.0, z).toDouble();
+    final double x = ((lon + 180.0) / 360.0) * n * 256.0;
+    final double latRad = clampedLat * math.pi / 180.0;
+    final double y =
+        (1.0 - math.log(math.tan(latRad) + 1.0 / math.cos(latRad)) / math.pi) / 2.0 * n * 256.0;
+    return Offset(x, y);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double merkezLat = genisKabeRotasi
+        ? (kullaniciEnlem + NamazVeKonumServisi.kabeEnlem) / 2.0
+        : kullaniciEnlem;
+    final double merkezLon = genisKabeRotasi
+        ? (kullaniciBoylam + NamazVeKonumServisi.kabeBoylam) / 2.0
+        : kullaniciBoylam;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double w = constraints.maxWidth;
+        final double h = constraints.maxHeight;
+        final Offset merkezWorld = _latLonToWorldPixel(merkezLat, merkezLon, zoom);
+        final int merkezTileX = (merkezWorld.dx / 256.0).floor();
+        final int merkezTileY = (merkezWorld.dy / 256.0).floor();
+        final int maxTile = (1 << zoom);
+
+        final List<Widget> karolar = [];
+        for (int dx = -2; dx <= 2; dx++) {
+          for (int dy = -2; dy <= 2; dy++) {
+            final int tx = ((merkezTileX + dx) % maxTile + maxTile) % maxTile;
+            final int ty = merkezTileY + dy;
+            if (ty < 0 || ty >= maxTile) continue;
+
+            final double left = (merkezTileX + dx) * 256.0 - merkezWorld.dx + w / 2.0;
+            final double top = ty * 256.0 - merkezWorld.dy + h / 2.0;
+            if (left > w || left + 256 < 0 || top > h || top + 256 < 0) continue;
+
+            karolar.add(
+              Positioned(
+                left: left,
+                top: top,
+                width: 256,
+                height: 256,
+                child: Image.network(
+                  'https://tile.openstreetmap.org/$zoom/$tx/$ty.png',
+                  fit: BoxFit.cover,
+                  headers: const {'User-Agent': 'VaktiBeraatApp/1.2.1 (com.berat.vaktiberaat)'},
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
+            );
+          }
+        }
+
+        final Offset kullaniciWorld = _latLonToWorldPixel(kullaniciEnlem, kullaniciBoylam, zoom);
+        final Offset kullaniciEkran = Offset(
+          kullaniciWorld.dx - merkezWorld.dx + w / 2.0,
+          kullaniciWorld.dy - merkezWorld.dy + h / 2.0,
+        );
+
+        final List<Offset> rotaEkranNoktalari =
+            NamazVeKonumServisi.kabeRotaNoktalariHesapla(kullaniciEnlem, kullaniciBoylam, adim: 32)
+                .map((p) {
+                  final wp = _latLonToWorldPixel(p.lat, p.lon, zoom);
+                  return Offset(
+                    wp.dx - merkezWorld.dx + w / 2.0,
+                    wp.dy - merkezWorld.dy + h / 2.0,
+                  );
+                })
+                .toList();
+
+        return Stack(
+          children: [
+            // Çevrimdışı / yükleme altı ızgara arka planı
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _HaritaCevrimdisiIzgaraPainter(vurguAltin: vurguAltin),
+              ),
+            ),
+            // Gerçek OpenStreetMap sokak/harita karoları
+            ...karolar,
+            // Harita üzerine okunaklı hafif koyu şeffaf katman + Kıble çizgisi & Kâbe noktası
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _KibleHaritaCizgiPainter(
+                  kullaniciNokta: kullaniciEkran,
+                  rotaNoktalari: rotaEkranNoktalari,
+                  kibleAcisiDerece: kibleAcisi,
+                  genisKabeRotasi: genisKabeRotasi,
+                  vurguAltin: vurguAltin,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _HaritaCevrimdisiIzgaraPainter extends CustomPainter {
+  final Color vurguAltin;
+
+  _HaritaCevrimdisiIzgaraPainter({required this.vurguAltin});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = vurguAltin.withValues(alpha: 0.12)
+      ..strokeWidth = 1.0;
+    const double step = 32.0;
+    for (double x = 0; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    }
+    for (double y = 0; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HaritaCevrimdisiIzgaraPainter oldDelegate) =>
+      oldDelegate.vurguAltin != vurguAltin;
+}
+
+class _KibleHaritaCizgiPainter extends CustomPainter {
+  final Offset kullaniciNokta;
+  final List<Offset> rotaNoktalari;
+  final double kibleAcisiDerece;
+  final bool genisKabeRotasi;
+  final Color vurguAltin;
+
+  _KibleHaritaCizgiPainter({
+    required this.kullaniciNokta,
+    required this.rotaNoktalari,
+    required this.kibleAcisiDerece,
+    required this.genisKabeRotasi,
     required this.vurguAltin,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final Color okRengi = kibleyeHizalandi ? Colors.white : vurguAltin;
-    final Color kenarRengi = kibleyeHizalandi ? const Color(0xFF2ECC71) : const Color(0xFFB8860B);
+    // Hafif kontrast katmanı (harita üzerindeki yeşil Kıble çizgisi her zeminde net görünsün)
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = const Color(0x2204140E),
+    );
 
-    // Ok gövdesi (merkezden yukarıya doğru uzanan kalın, belirgin ibre)
-    final Path okPath = Path()
-      ..moveTo(center.dx, center.dy - 92) // Okun en üst sivri ucu (Kâbe yönü)
-      ..lineTo(center.dx + 18, center.dy - 54)
-      ..lineTo(center.dx + 7, center.dy - 54)
-      ..lineTo(center.dx + 9, center.dy + 55)
-      ..lineTo(center.dx, center.dy + 42)
-      ..lineTo(center.dx - 9, center.dy + 55)
-      ..lineTo(center.dx - 7, center.dy - 54)
-      ..lineTo(center.dx - 18, center.dy - 54)
-      ..close();
+    const Color parlakYesil = Color(0xFF00E676);
 
-    // Gölge
-    canvas.drawShadow(okPath, Colors.black.withValues(alpha: 0.55), 6, true);
+    if (genisKabeRotasi && rotaNoktalari.length >= 2) {
+      final path = Path()..moveTo(rotaNoktalari.first.dx, rotaNoktalari.first.dy);
+      for (int i = 1; i < rotaNoktalari.length; i++) {
+        path.lineTo(rotaNoktalari[i].dx, rotaNoktalari[i].dy);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = const Color(0xFF06321F)
+          ..strokeWidth = 6.5
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = parlakYesil
+          ..strokeWidth = 3.5
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round,
+      );
 
-    // İç dolgu
-    final fillPaint = Paint()
-      ..color = okRengi
-      ..style = PaintingStyle.fill;
-    canvas.drawPath(okPath, fillPaint);
+      // Kâbe varış noktası
+      final kabePt = rotaNoktalari.last;
+      final kabeRect = Rect.fromCenter(center: kabePt, width: 24, height: 24);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(kabeRect, const Radius.circular(5)),
+        Paint()..color = const Color(0xFF141414),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(kabeRect, const Radius.circular(5)),
+        Paint()
+          ..color = parlakYesil
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2,
+      );
+      canvas.drawLine(
+        Offset(kabeRect.left + 3, kabeRect.top + 8),
+        Offset(kabeRect.right - 3, kabeRect.top + 8),
+        Paint()
+          ..color = vurguAltin
+          ..strokeWidth = 2.2,
+      );
+    } else {
+      // Sokak görünümü: kullanıcının tam konumundan Kâbe doğrultusunda güçlü yön ışını
+      final rad = (kibleAcisiDerece - 90.0) * math.pi / 180.0;
+      final double uzunluk = math.min(size.width, size.height) * 0.44;
+      final Offset hedef = Offset(
+        kullaniciNokta.dx + uzunluk * math.cos(rad),
+        kullaniciNokta.dy + uzunluk * math.sin(rad),
+      );
 
-    // Dış kontur
-    final borderPaint = Paint()
-      ..color = kenarRengi
-      ..strokeWidth = 2.0
-      ..style = PaintingStyle.stroke;
-    canvas.drawPath(okPath, borderPaint);
+      // Koyu kontur + parlak yeşil ışın
+      canvas.drawLine(
+        kullaniciNokta,
+        hedef,
+        Paint()
+          ..color = const Color(0xCC042818)
+          ..strokeWidth = 8.0
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawLine(
+        kullaniciNokta,
+        hedef,
+        Paint()
+          ..color = parlakYesil
+          ..strokeWidth = 4.2
+          ..strokeCap = StrokeCap.round,
+      );
+
+      // Ok ucu & Kâbe sembolü
+      final kabeRect = Rect.fromCenter(center: hedef, width: 26, height: 26);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(kabeRect, const Radius.circular(5)),
+        Paint()..color = const Color(0xFF111111),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(kabeRect, const Radius.circular(5)),
+        Paint()
+          ..color = parlakYesil
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4,
+      );
+      canvas.drawLine(
+        Offset(kabeRect.left + 3, kabeRect.top + 8),
+        Offset(kabeRect.right - 3, kabeRect.top + 8),
+        Paint()
+          ..color = vurguAltin
+          ..strokeWidth = 2.4,
+      );
+    }
+
+    // Kullanıcı mavi GPS noktası
+    canvas.drawCircle(
+      kullaniciNokta,
+      14,
+      Paint()..color = const Color(0xFF2196F3).withValues(alpha: 0.28),
+    );
+    canvas.drawCircle(
+      kullaniciNokta,
+      7.5,
+      Paint()..color = Colors.white,
+    );
+    canvas.drawCircle(
+      kullaniciNokta,
+      5.2,
+      Paint()..color = const Color(0xFF1E88E5),
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _BuyukKibleOkuPainter oldDelegate) =>
-      oldDelegate.kibleyeHizalandi != kibleyeHizalandi ||
-      oldDelegate.vurguAltin != vurguAltin;
+  bool shouldRepaint(covariant _KibleHaritaCizgiPainter oldDelegate) =>
+      oldDelegate.kullaniciNokta != kullaniciNokta ||
+      oldDelegate.kibleAcisiDerece != kibleAcisiDerece ||
+      oldDelegate.genisKabeRotasi != genisKabeRotasi;
 }
 
 class _KibleDaireKadraniPainter extends CustomPainter {
   final IslamiTema tema;
   final double kibleAcisiDerece;
   final bool kibleyeHizalandi;
+  final double kabeIkonDuzeltmeRadyan;
+  final double? gunesAzimutDerece;
 
   _KibleDaireKadraniPainter({
     required this.tema,
     required this.kibleAcisiDerece,
     required this.kibleyeHizalandi,
+    this.kabeIkonDuzeltmeRadyan = 0.0,
+    this.gunesAzimutDerece,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.width / 2 - 8;
+    const Color parlakYesil = Color(0xFF00E676);
 
     final bgPaint = Paint()
-      ..color = tema.kartRengi
+      ..color = kibleyeHizalandi ? const Color(0xFF093D2A) : tema.kartRengi
       ..style = PaintingStyle.fill;
     canvas.drawCircle(center, radius, bgPaint);
 
     final borderPaint = Paint()
       ..color = kibleyeHizalandi
-          ? const Color(0xFF2ECC71).withValues(alpha: 0.9)
-          : tema.vurguAltin.withValues(alpha: 0.5)
-      ..strokeWidth = kibleyeHizalandi ? 3.0 : 1.5
+          ? parlakYesil
+          : tema.vurguAltin.withValues(alpha: 0.55)
+      ..strokeWidth = kibleyeHizalandi ? 3.5 : 1.8
       ..style = PaintingStyle.stroke;
     canvas.drawCircle(center, radius, borderPaint);
+
+    // İç rehber çemberi
+    canvas.drawCircle(
+      center,
+      radius - 42,
+      Paint()
+        ..color = (kibleyeHizalandi ? parlakYesil : tema.vurguAltin).withValues(alpha: 0.22)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
 
     // Derece Çentikleri (Her 5 derecede bir)
     for (int deg = 0; deg < 360; deg += 5) {
       final rad = (deg - 90) * math.pi / 180.0;
       final bool anaYon = deg % 90 == 0;
       final bool araYon = deg % 30 == 0;
-      final double centikBoyu = anaYon ? 16 : (araYon ? 10 : 5);
+      final double centikBoyu = anaYon ? 15 : (araYon ? 9 : 4.5);
 
       final p1 = Offset(
         center.dx + (radius - centikBoyu) * math.cos(rad),
@@ -4838,15 +5760,15 @@ class _KibleDaireKadraniPainter extends CustomPainter {
 
       final tickPaint = Paint()
         ..color = anaYon
-            ? (deg == 0 ? Colors.redAccent : tema.vurguAltin)
-            : tema.vurguAltin.withValues(alpha: araYon ? 0.6 : 0.25)
+            ? (deg == 0 ? Colors.redAccent : (kibleyeHizalandi ? parlakYesil : tema.vurguAltin))
+            : (kibleyeHizalandi ? parlakYesil : tema.vurguAltin).withValues(alpha: araYon ? 0.65 : 0.25)
         ..strokeWidth = anaYon ? 2.5 : 1.0;
 
       canvas.drawLine(p1, p2, tickPaint);
     }
 
-    // Ana Yön Harfleri (N, E, S, W)
-    final yonler = {0: 'K (N)', 90: 'D (E)', 180: 'G (S)', 270: 'B (W)'};
+    // Ana Yön Harfleri (K/N, D/E, G/S, B/W)
+    final yonler = {0: 'K', 90: 'D', 180: 'G', 270: 'B'};
     for (final entry in yonler.entries) {
       final deg = entry.key;
       final text = entry.value;
@@ -4859,47 +5781,105 @@ class _KibleDaireKadraniPainter extends CustomPainter {
       final textSpan = TextSpan(
         text: text,
         style: TextStyle(
-          color: deg == 0 ? Colors.redAccent : tema.yaziRengi,
-          fontSize: 10.5,
-          fontWeight: FontWeight.bold,
+          color: deg == 0 ? Colors.redAccent : (kibleyeHizalandi ? Colors.white : tema.yaziRengi),
+          fontSize: 13.5,
+          fontWeight: FontWeight.w900,
         ),
       );
       final tp = TextPainter(text: textSpan, textDirection: TextDirection.ltr)..layout();
       tp.paint(canvas, textPos - Offset(tp.width / 2, tp.height / 2));
     }
 
-    // KÂBE YÖNÜ İŞARETÇİSİ (Kıble Açısı Doğrultusunda Yeşil/Altın Çizgi ve Kâbe Küpü)
-    final kibleRad = (kibleAcisiDerece - 90) * math.pi / 180.0;
-    final kabeNokta = Offset(
-      center.dx + (radius - 20) * math.cos(kibleRad),
-      center.dy + (radius - 20) * math.sin(kibleRad),
+    // Opsiyonel Güneş İşaretçisi (Sabit Kadran modunda)
+    if (gunesAzimutDerece != null) {
+      final sunRad = (gunesAzimutDerece! - 90.0) * math.pi / 180.0;
+      final sunPos = Offset(
+        center.dx + (radius - 50) * math.cos(sunRad),
+        center.dy + (radius - 50) * math.sin(sunRad),
+      );
+      canvas.drawCircle(
+        sunPos,
+        10,
+        Paint()..color = Colors.amberAccent.withValues(alpha: 0.28),
+      );
+      canvas.drawCircle(
+        sunPos,
+        5.5,
+        Paint()..color = Colors.amberAccent,
+      );
+    }
+
+    // KÂBE İKONU VE KIBLE IŞINI — KADRAN ÜZERİNDE TAM qiblaAngle (kibleAcisiDerece) AÇISINA SABİT!
+    // Kadran -heading * pi / 180 döndüğünde, telefon kıbleye bakarken Kâbe ikonu tam saat 12 çizgisine oturur.
+    final kibleRad = (kibleAcisiDerece - 90.0) * math.pi / 180.0;
+    final kabeMerkez = Offset(
+      center.dx + (radius - 26) * math.cos(kibleRad),
+      center.dy + (radius - 26) * math.sin(kibleRad),
+    );
+    final okUcu = Offset(
+      center.dx + (radius - 46) * math.cos(kibleRad),
+      center.dy + (radius - 46) * math.sin(kibleRad),
     );
 
-    final kibleCizgiPaint = Paint()
-      ..color = kibleyeHizalandi ? const Color(0xFF2ECC71) : const Color(0xFFE67E22)
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(center, kabeNokta, kibleCizgiPaint);
+    final Color kibleVurgu = kibleyeHizalandi ? parlakYesil : tema.vurguAltin;
 
-    // Kâbe Sembolü (Siyah Küp + Altın Kemer)
-    final kabeKutuRect = Rect.fromCenter(center: kabeNokta, width: 22, height: 22);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(kabeKutuRect, const Radius.circular(4)),
-      Paint()..color = const Color(0xFF1A1A1A),
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(kabeKutuRect, const Radius.circular(4)),
+    // Merkezden Kâbe'ye uzanan net Kıble çizgisi
+    canvas.drawLine(
+      center,
+      okUcu,
       Paint()
-        ..color = tema.vurguAltin
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5,
+        ..color = kibleVurgu
+        ..strokeWidth = kibleyeHizalandi ? 5.0 : 3.8
+        ..strokeCap = StrokeCap.round,
     );
+
+    // Kâbe halesi (hizalanınca parlak yeşil parlar)
+    canvas.drawCircle(
+      kabeMerkez,
+      kibleyeHizalandi ? 22.0 : 18.0,
+      Paint()
+        ..color = kibleVurgu.withValues(alpha: kibleyeHizalandi ? 0.35 : 0.18),
+    );
+
+    // Kâbe İkonu (Siyah Küp + Altın Kisve Kemeri; hizalanınca parlak yeşil çerçeve & parıltı)
+    canvas.save();
+    canvas.translate(kabeMerkez.dx, kabeMerkez.dy);
+    canvas.rotate(kabeIkonDuzeltmeRadyan);
+
+    final kabeRect = Rect.fromCenter(center: Offset.zero, width: 28, height: 28);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(kabeRect, const Radius.circular(6)),
+      Paint()..color = kibleyeHizalandi ? const Color(0xFF0A4D30) : const Color(0xFF151515),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(kabeRect, const Radius.circular(6)),
+      Paint()
+        ..color = kibleVurgu
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = kibleyeHizalandi ? 3.0 : 2.0,
+    );
+    // Altın / Parlak Yeşil Kâbe Kemeri (Hizam)
+    canvas.drawLine(
+      Offset(kabeRect.left + 3.5, kabeRect.top + 8.5),
+      Offset(kabeRect.right - 3.5, kabeRect.top + 8.5),
+      Paint()
+        ..color = kibleyeHizalandi ? parlakYesil : const Color(0xFFFFD54F)
+        ..strokeWidth = 3.0,
+    );
+    // Kâbe Kapısı vurgusu
+    canvas.drawRect(
+      Rect.fromLTWH(2.5, 0.5, 4.5, 8.5),
+      Paint()..color = kibleyeHizalandi ? parlakYesil : const Color(0xFFFFD54F),
+    );
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _KibleDaireKadraniPainter oldDelegate) =>
       oldDelegate.kibleAcisiDerece != kibleAcisiDerece ||
       oldDelegate.kibleyeHizalandi != kibleyeHizalandi ||
+      oldDelegate.kabeIkonDuzeltmeRadyan != kabeIkonDuzeltmeRadyan ||
+      oldDelegate.gunesAzimutDerece != gunesAzimutDerece ||
       oldDelegate.tema != tema;
 }
 

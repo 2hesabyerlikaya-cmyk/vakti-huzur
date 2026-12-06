@@ -12,21 +12,33 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 const EventChannel _nativeCompassChannel =
     EventChannel('com.vaktihuzur.app/compass_stream');
+const MethodChannel _nativeCompassUtilChannel =
+    MethodChannel('com.berat.vaktiberaat/native_compass');
 
 bool _sensorBaslatildi = false;
+DateTime? _sensorBaslamaZamani;
 bool _nativeHeadingGeldiMi = false;
 bool _nativeTrueNorthMu = false;
+bool? _nativeSensorMevcutMu;
+bool _sensorHataliVeyaSabit = false;
+String _sensorDurumKodu = 'checking'; // checking | ok | no_magnetometer | no_data | abnormal_field | stuck
 double _sonCihazPusulaDerece = -1.0;
 double _sinSmooth = 0.0;
 double _cosSmooth = 1.0;
 bool _ilkOkumaYapildi = false;
 double _ax = 0.0, _ay = 0.0, _az = 9.8;
+double _oncekiAx = 0.0, _oncekiAy = 0.0, _oncekiAz = 9.8;
 double _mx = 0.0, _my = 25.0, _mz = -40.0;
 bool _magIlkOkuma = false;
-double _sonManyetikAlanMicroTesla = 46.5;
+double _sonManyetikAlanMicroTesla = 0.0;
 bool _sonKalibrasyonGerekli = false;
 double _sonPitchDerece = 0.0;
 double _sonRollDerece = 0.0;
+
+DateTime? _anormalAlanBaslangic;
+double? _donmaReferansHeading;
+DateTime? _donmaBaslangic;
+int _hareketHalindeDonmaSayaci = 0;
 
 StreamSubscription<dynamic>? _nativeCompassSub;
 StreamSubscription<AccelerometerEvent>? _accelSub;
@@ -37,35 +49,105 @@ void pusulaSensorleriniKapat() {
   _nativeCompassSub?.cancel();
   _accelSub?.cancel();
   _magSub?.cancel();
+  _nativeCompassSub = null;
+  _accelSub = null;
+  _magSub = null;
   _sensorBaslatildi = false;
+  _sensorBaslamaZamani = null;
   _nativeHeadingGeldiMi = false;
+  _nativeTrueNorthMu = false;
+  _nativeSensorMevcutMu = null;
+  _sensorHataliVeyaSabit = false;
+  _sensorDurumKodu = 'checking';
+  _sonCihazPusulaDerece = -1.0;
+  _ilkOkumaYapildi = false;
+  _magIlkOkuma = false;
+  _sonManyetikAlanMicroTesla = 0.0;
+  _anormalAlanBaslangic = null;
+  _donmaReferansHeading = null;
+  _donmaBaslangic = null;
+  _hareketHalindeDonmaSayaci = 0;
 }
 
-void _aciGuncelleSmooth(double yeniDerece, {double alpha = 0.24}) {
+void _aciGuncelleSmooth(double yeniDerece, {double alpha = 0.26}) {
+  if (yeniDerece.isNaN || yeniDerece.isInfinite) return;
   final normDeg = (yeniDerece % 360.0 + 360.0) % 360.0;
   final rad = normDeg * (math.pi / 180.0);
   if (!_ilkOkumaYapildi) {
     _sinSmooth = math.sin(rad);
     _cosSmooth = math.cos(rad);
     _ilkOkumaYapildi = true;
+    _donmaReferansHeading = normDeg;
+    _donmaBaslangic = DateTime.now();
   } else {
     _sinSmooth = _sinSmooth + alpha * (math.sin(rad) - _sinSmooth);
     _cosSmooth = _cosSmooth + alpha * (math.cos(rad) - _cosSmooth);
   }
   _sonCihazPusulaDerece =
       (math.atan2(_sinSmooth, _cosSmooth) * (180.0 / math.pi) + 360.0) % 360.0;
+
+  // Sabit / donmuş sensör algılaması: başlık anlamlı değişiyorsa sensör sağlıklıdır
+  if (_donmaReferansHeading != null) {
+    double d = (normDeg - _donmaReferansHeading!) % 360.0;
+    if (d > 180.0) d -= 360.0;
+    if (d < -180.0) d += 360.0;
+    if (d.abs() >= 1.2) {
+      _donmaReferansHeading = normDeg;
+      _donmaBaslangic = DateTime.now();
+      _hareketHalindeDonmaSayaci = 0;
+      if (_sensorDurumKodu == 'stuck' || _sensorDurumKodu == 'checking') {
+        _sensorHataliVeyaSabit = false;
+        _sensorDurumKodu = 'ok';
+      }
+    }
+  }
+  if (_sensorDurumKodu == 'checking') {
+    _sensorDurumKodu = 'ok';
+  }
+}
+
+void _manyetikAlanSaglikKontrol(double fieldUt) {
+  if (fieldUt.isNaN || fieldUt.isInfinite) return;
+  _sonManyetikAlanMicroTesla = fieldUt;
+  // Normal Dünya manyetik alanı ~22..68 µT; <8 µT veya >140 µT hatalı/bozuk sensör veya aşırı mıknatıs demektir
+  final bool anormal = fieldUt < 8.0 || fieldUt > 140.0;
+  if (anormal) {
+    _anormalAlanBaslangic ??= DateTime.now();
+    if (DateTime.now().difference(_anormalAlanBaslangic!).inMilliseconds > 2200) {
+      _sensorHataliVeyaSabit = true;
+      _sensorDurumKodu = 'abnormal_field';
+    }
+  } else {
+    _anormalAlanBaslangic = null;
+    if (_sensorDurumKodu == 'abnormal_field') {
+      _sensorHataliVeyaSabit = false;
+      _sensorDurumKodu = 'ok';
+    }
+  }
 }
 
 void _sensorleriBaslat() {
   if (_sensorBaslatildi) return;
   _sensorBaslatildi = true;
+  _sensorBaslamaZamani = DateTime.now();
+  _sensorDurumKodu = 'checking';
 
-  // 1. Öncelik: Native Android SensorManager (TYPE_ROTATION_VECTOR + getOrientation)
+  // 1. Öncelik: Native Android SensorManager (TYPE_ROTATION_VECTOR + GeomagneticField)
   // ve iOS CoreLocation (CLHeading trueHeading/magneticHeading) akışı
   try {
     _nativeCompassSub = _nativeCompassChannel.receiveBroadcastStream().listen(
       (dynamic event) {
         if (event is Map) {
+          if (event['sensorAvailable'] == false) {
+            _nativeSensorMevcutMu = false;
+            _sensorHataliVeyaSabit = true;
+            _sensorDurumKodu = 'no_magnetometer';
+            _sonCihazPusulaDerece = -1.0;
+            return;
+          }
+          if (event['sensorAvailable'] == true) {
+            _nativeSensorMevcutMu = true;
+          }
           final h = (event['heading'] as num?)?.toDouble();
           if (h != null && !h.isNaN && h >= 0) {
             _nativeHeadingGeldiMi = true;
@@ -74,7 +156,7 @@ void _sensorleriBaslat() {
           }
           final mag = (event['magneticStrength'] as num?)?.toDouble();
           if (mag != null && mag > 0 && !mag.isNaN) {
-            _sonManyetikAlanMicroTesla = mag;
+            _manyetikAlanSaglikKontrol(mag);
           }
           if (event.containsKey('needsCalibration')) {
             _sonKalibrasyonGerekli = event['needsCalibration'] == true;
@@ -90,14 +172,20 @@ void _sensorleriBaslat() {
     );
   } catch (_) {}
 
-  // 2. Yedek & Eğim Hesaplayıcı: sensors_plus (Accelerometer + Magnetometer)
-  // Doğru sağ-el kuralı (East = M × G, North = G × East) ile tilt-compensated azimut
+  // 2. Yedek & Hareket/Eğim Hesaplayıcı: sensors_plus (Accelerometer + Magnetometer)
   try {
     _accelSub = accelerometerEventStream(
       samplingPeriod: SensorInterval.gameInterval,
     ).listen(
       (AccelerometerEvent e) {
-        const double alphaA = 0.18;
+        const double alphaA = 0.20;
+        final double deltaMove = (e.x - _oncekiAx).abs() +
+            (e.y - _oncekiAy).abs() +
+            (e.z - _oncekiAz).abs();
+        _oncekiAx = e.x;
+        _oncekiAy = e.y;
+        _oncekiAz = e.z;
+
         _ax = _ax + alphaA * (e.x - _ax);
         _ay = _ay + alphaA * (e.y - _ay);
         _az = _az + alphaA * (e.z - _az);
@@ -106,6 +194,16 @@ void _sensorleriBaslat() {
         if (normG > 0.5) {
           _sonPitchDerece = math.asin((_ay / normG).clamp(-1.0, 1.0)) * (180.0 / math.pi);
           _sonRollDerece = math.atan2(-_ax, _az) * (180.0 / math.pi);
+        }
+
+        // Cihaz belirgin biçimde hareket ettirilirken pusula açısı hiç kıpırdamıyorsa sabit/bozuk sensör uyarısı üret
+        if (_ilkOkumaYapildi && deltaMove > 1.15 && _donmaBaslangic != null) {
+          _hareketHalindeDonmaSayaci++;
+          if (_hareketHalindeDonmaSayaci >= 24 &&
+              DateTime.now().difference(_donmaBaslangic!).inMilliseconds > 3200) {
+            _sensorHataliVeyaSabit = true;
+            _sensorDurumKodu = 'stuck';
+          }
         }
       },
       onError: (_) {},
@@ -116,6 +214,7 @@ void _sensorleriBaslat() {
       samplingPeriod: SensorInterval.gameInterval,
     ).listen(
       (MagnetometerEvent m) {
+        if (_nativeSensorMevcutMu == false) return;
         const double alphaM = 0.22;
         if (!_magIlkOkuma) {
           _mx = m.x;
@@ -129,17 +228,17 @@ void _sensorleriBaslat() {
         }
 
         final fieldNorm = math.sqrt(_mx * _mx + _my * _my + _mz * _mz);
-        if (!fieldNorm.isNaN && !fieldNorm.isInfinite && fieldNorm > 0) {
-          _sonManyetikAlanMicroTesla = fieldNorm;
+        if (!fieldNorm.isNaN && !fieldNorm.isInfinite) {
+          _manyetikAlanSaglikKontrol(fieldNorm);
         }
 
         // Eğer Native RotationVector/CLHeading aktifse açıyı ezme, sadece yedek olarak çalış
         if (_nativeHeadingGeldiMi) return;
 
         // Android SensorManager.getRotationMatrix + getOrientation ile birebir aynı matris matematiği:
-        // H = E = M × G (Doğu birim vektörü)
-        // M_north = G × H (Kuzey birim vektörü)
-        // Azimut (cihazın üst kısmının +Y ekseninin Kuzey ile yaptığı saat yönü açısı) = atan2(Hx, My_north)
+        // E = M × G (Doğu birim vektörü, satır 0: Ex, Ey, Ez)
+        // N = G × E (Kuzey birim vektörü, satır 1: Nx, Ny, Nz)
+        // Cihazın üst ucu (+Y) için Azimut = atan2(R[1], R[4]) = atan2(Ey, Ny)!
         double ex = _my * _az - _mz * _ay;
         double ey = _mz * _ax - _mx * _az;
         double ez = _mx * _ay - _my * _ax;
@@ -152,22 +251,26 @@ void _sensorleriBaslat() {
           ey /= normE;
           ez /= normE;
           final gx = _ax / normG;
-          final gy = _ay / normG;
           final gz = _az / normG;
-          // Kuzey vektörü N = G × E -> Ny = gz * ex - gx * ez
           final ny = gz * ex - gx * ez;
-          // DİKKAT: atan2(ex, ny) — ex (Doğu bileşeni), ny (Kuzey bileşeni)!
-          headingDeg = math.atan2(ex, ny) * (180.0 / math.pi);
-          if (gy.isNaN || headingDeg.isNaN) {
+          headingDeg = math.atan2(ey, ny) * (180.0 / math.pi);
+          if (headingDeg.isNaN) {
             headingDeg = math.atan2(-_mx, _my) * (180.0 / math.pi);
           }
         } else {
           headingDeg = math.atan2(-_mx, _my) * (180.0 / math.pi);
         }
 
-        _aciGuncelleSmooth(headingDeg, alpha: 0.22);
+        _nativeSensorMevcutMu ??= true;
+        _aciGuncelleSmooth(headingDeg, alpha: 0.24);
       },
-      onError: (_) {},
+      onError: (_) {
+        if (!_nativeHeadingGeldiMi) {
+          _nativeSensorMevcutMu = false;
+          _sensorHataliVeyaSabit = true;
+          _sensorDurumKodu = 'no_magnetometer';
+        }
+      },
       cancelOnError: false,
     );
   } catch (_) {}
@@ -175,7 +278,45 @@ void _sensorleriBaslat() {
 
 double cihazPusulaAcisiOkuBridge() {
   _sensorleriBaslat();
+  // 2.8 saniye geçmesine rağmen hiç sensör okuması gelmediyse manyetometre yok/yanıtsız olarak işaretle
+  if (!_ilkOkumaYapildi && _sensorBaslamaZamani != null) {
+    if (DateTime.now().difference(_sensorBaslamaZamani!).inMilliseconds > 2800) {
+      _nativeSensorMevcutMu ??= false;
+      _sensorHataliVeyaSabit = true;
+      if (_sensorDurumKodu == 'checking') {
+        _sensorDurumKodu = 'no_data';
+      }
+    }
+  }
   return _sonCihazPusulaDerece;
+}
+
+bool? pusulaSensorMevcutMuBridge() {
+  _sensorleriBaslat();
+  return _nativeSensorMevcutMu;
+}
+
+bool pusulaSensorHataliVeyaSabitMiBridge() {
+  _sensorleriBaslat();
+  return _sensorHataliVeyaSabit || _nativeSensorMevcutMu == false;
+}
+
+String pusulaSensorDurumKoduBridge() {
+  _sensorleriBaslat();
+  return _sensorDurumKodu;
+}
+
+Future<double?> nativeManyetikSapmaAlBridge(double lat, double lon) async {
+  try {
+    final res = await _nativeCompassUtilChannel.invokeMethod<dynamic>(
+      'getDeclination',
+      {'lat': lat, 'lon': lon, 'alt': 0.0},
+    );
+    if (res is num && !res.isNaN && !res.isInfinite) {
+      return res.toDouble();
+    }
+  } catch (_) {}
+  return null;
 }
 
 bool pusulaNativeTrueNorthMuBridge() {
@@ -184,10 +325,11 @@ bool pusulaNativeTrueNorthMuBridge() {
 
 double pusulaManyetikAlanSiddetiOkuBridge() {
   _sensorleriBaslat();
-  return _sonManyetikAlanMicroTesla;
+  return _sonManyetikAlanMicroTesla > 0 ? _sonManyetikAlanMicroTesla : 0.0;
 }
 
 bool pusulaKalibrasyonGerekliMiBridge() {
+  if (_sonManyetikAlanMicroTesla <= 0) return _sonKalibrasyonGerekli;
   return _sonKalibrasyonGerekli ||
       _sonManyetikAlanMicroTesla < 22.0 ||
       _sonManyetikAlanMicroTesla > 68.0;

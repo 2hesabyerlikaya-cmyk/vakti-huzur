@@ -554,10 +554,12 @@ class VaktiHuzurWidgetServisi {
       final hedefTimestampMs = _hedefVakitTimestampMsHesapla(vakitModel, simdi);
 
       await Future.wait([
-        // Dil, Günlük Rotasyon, Senkronizasyon ve Hedef Vakit Timestamp (Milisaniye) Bilgileri
+        // Dil, Günlük Rotasyon, Senkronizasyon, Konum Koordinatı ve Hedef Vakit Timestamp Bilgileri
         HomeWidget.saveWidgetData<String>('widget_dil', dil),
         HomeWidget.saveWidgetData<String>('widget_offset', ayar.seciliIndeksOffset.toString()),
         HomeWidget.saveWidgetData<String>('widget_son_gun', dayOfYear.toString()),
+        HomeWidget.saveWidgetData<String>('widget_enlem', vakitModel.enlem.toStringAsFixed(6)),
+        HomeWidget.saveWidgetData<String>('widget_boylam', vakitModel.boylam.toStringAsFixed(6)),
         HomeWidget.saveWidgetData<String>('widget_tarih_iso', bugunIso),
         HomeWidget.saveWidgetData<String>('widget_yarin_tarih_iso', yarinIso),
         HomeWidget.saveWidgetData<String>('widget_senkron_epoch_ms', simdi.millisecondsSinceEpoch.toString()),

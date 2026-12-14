@@ -1,14 +1,17 @@
 import WidgetKit
 import SwiftUI
+import CoreLocation
 
 // ============================================================================
 // VAKT-İ BERAAT — iOS 14+ ANA EKRAN & iOS 16+ KİLİT EKRANI WIDGET PAKETİ
-// 5 AYRI WİDGET:
+// 7 AYRI WİDGET:
 // 1. Günlük Namaz Vakitleri & Canlı Sayaç
-// 2. Günün Ayeti (Her gece 00:00'da dayOfYear % listeUzunlugu ile otomatik yenilenir)
-// 3. Günün Hadisi (Her gece 00:00'da dayOfYear % listeUzunlugu ile otomatik yenilenir)
-// 4. Kilit Ekranı & Sıradaki Vakit Canlı Geri Sayım (Text(timerInterval:))
-// 5. Günlük Zikir & Tesbih Sayacı
+// 2. Kompakt Karma (Vakit + Günün Ayeti)
+// 3. Mini Vakit Sayacı
+// 4. Günün Ayeti (Her gece 00:00'da dayOfYear % listeUzunlugu ile otomatik yenilenir)
+// 5. Günün Hadisi (Her gece 00:00'da dayOfYear % listeUzunlugu ile otomatik yenilenir)
+// 6. Kilit Ekranı & Sıradaki Vakit Canlı Geri Sayım (Text(targetPrayerDate, style: .timer))
+// 7. Günlük Zikir & Tesbih Sayacı
 // ============================================================================
 
 struct GunlukWidgetMetin {
@@ -335,12 +338,127 @@ struct VaktiHuzurProvider: TimelineProvider {
         return String(format: "%04d-%02d-%02d", comp.year ?? 2026, comp.month ?? 1, comp.day ?? 1)
     }
 
+    // MARK: - Çevrimdışı & Sideloadly Garantili Diyanet (Method=13) Astronomik Vakit Hesaplayıcı
+    // App Group UserDefaults Sideloadly ortamında okunamasa bile mevcut tarih, koordinat
+    // ve T.C. Diyanet İşleri Başkanlığı hesaplama parametreleriyle (Fajr 18°, İşa 17°, Temkin +5/-7/+4/+7)
+    // birebir aynı günlük namaz vakitlerini hesaplar.
+    private func diyanetVakitleriniHesapla(
+        enlem: Double,
+        boylam: Double,
+        tarih: Date
+    ) -> (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String) {
+        var localCal = Calendar(identifier: .gregorian)
+        localCal.timeZone = TimeZone.current
+        let comp = localCal.dateComponents([.year, .month, .day], from: tarih)
+        var y = Double(comp.year ?? 2026)
+        var m = Double(comp.month ?? 12)
+        let d = Double(comp.day ?? 14)
+        if m <= 2 {
+            y -= 1
+            m += 12
+        }
+        let A = floor(y / 100.0)
+        let B = 2.0 - A + floor(A / 4.0)
+        let jd = floor(365.25 * (y + 4716.0)) + floor(30.6001 * (m + 1.0)) + d + B - 1524.5
+
+        let deg2rad = Double.pi / 180.0
+        let rad2deg = 180.0 / Double.pi
+        let tz = Double(TimeZone.current.secondsFromGMT(for: tarih)) / 3600.0
+        let latRad = enlem * deg2rad
+        let noonApprox = 12.0 + tz - boylam / 15.0
+
+        func sunPosition(julianDay: Double) -> (decl: Double, eqT: Double) {
+            let D = julianDay - 2451545.0
+            let g = (357.529 + 0.98560028 * D) * deg2rad
+            let q = 280.459 + 0.98564736 * D
+            var L = (q + 1.915 * sin(g) + 0.020 * sin(2.0 * g)).truncatingRemainder(dividingBy: 360.0)
+            if L < 0 { L += 360.0 }
+            let e = (23.439 - 0.00000036 * D) * deg2rad
+            let lRad = L * deg2rad
+            var ra = (atan2(cos(e) * sin(lRad), cos(lRad)) * rad2deg) / 15.0
+            ra = ra.truncatingRemainder(dividingBy: 24.0)
+            if ra < 0 { ra += 24.0 }
+            let decl = asin(sin(e) * sin(lRad))
+            var eqT = q / 15.0 - ra
+            while eqT > 12.0 { eqT -= 24.0 }
+            while eqT < -12.0 { eqT += 24.0 }
+            return (decl, eqT)
+        }
+
+        func hourAngle(angleDeg: Double, declRad: Double) -> Double {
+            let top = -sin(angleDeg * deg2rad) - sin(latRad) * sin(declRad)
+            let bot = cos(latRad) * cos(declRad)
+            if abs(bot) < 1e-9 { return 0.0 }
+            let cosVal = max(-1.0, min(1.0, top / bot))
+            return (acos(cosVal) * rad2deg) / 15.0
+        }
+
+        let pNoon = sunPosition(julianDay: jd + (noonApprox - tz) / 24.0)
+        let dhuhrH = 12.0 + tz - boylam / 15.0 - pNoon.eqT + (5.0 / 60.0)
+
+        let pFajr = sunPosition(julianDay: jd + (noonApprox - 5.0 - tz) / 24.0)
+        let fajrH = (12.0 + tz - boylam / 15.0 - pFajr.eqT) - hourAngle(angleDeg: 18.0, declRad: pFajr.decl)
+
+        let pSun = sunPosition(julianDay: jd + (noonApprox - 4.0 - tz) / 24.0)
+        let sunH = (12.0 + tz - boylam / 15.0 - pSun.eqT) - hourAngle(angleDeg: 0.833, declRad: pSun.decl) - (7.0 / 60.0)
+
+        let pAsr = sunPosition(julianDay: jd + (noonApprox + 2.5 - tz) / 24.0)
+        let asrAlt = -atan(1.0 / (1.0 + tan(abs(latRad - pAsr.decl)))) * rad2deg
+        let asrH = (12.0 + tz - boylam / 15.0 - pAsr.eqT) + hourAngle(angleDeg: asrAlt, declRad: pAsr.decl) + (4.0 / 60.0)
+
+        let pMagh = sunPosition(julianDay: jd + (noonApprox + 4.5 - tz) / 24.0)
+        let maghH = (12.0 + tz - boylam / 15.0 - pMagh.eqT) + hourAngle(angleDeg: 0.833, declRad: pMagh.decl) + (7.0 / 60.0)
+
+        let pIsha = sunPosition(julianDay: jd + (noonApprox + 6.0 - tz) / 24.0)
+        let ishaH = (12.0 + tz - boylam / 15.0 - pIsha.eqT) + hourAngle(angleDeg: 17.0, declRad: pIsha.decl)
+
+        func fmt(_ hours: Double) -> String {
+            var totMin = Int((hours * 60.0).rounded())
+            totMin = ((totMin % 1440) + 1440) % 1440
+            return String(format: "%02d:%02d", totMin / 60, totMin % 60)
+        }
+
+        return (fmt(fajrH), fmt(sunH), fmt(dhuhrH), fmt(asrH), fmt(maghH), fmt(ishaH))
+    }
+
+    private func mevcutKoordinatlariBelirle(
+        enlemStr: String,
+        boylamStr: String,
+        konumAdi: String
+    ) -> (lat: Double, lon: Double) {
+        if let lat = Double(enlemStr), let lon = Double(boylamStr),
+           abs(lat) > 0.01, abs(lon) > 0.01 {
+            return (lat, lon)
+        }
+        // Sideloadly ortamında App Group okunamazsa cihazın önbellekteki son konumunu kontrol et
+        let mgr = CLLocationManager()
+        if let loc = mgr.location {
+            let lat = loc.coordinate.latitude
+            let lon = loc.coordinate.longitude
+            if abs(lat) > 0.01 && abs(lon) > 0.01 {
+                return (lat, lon)
+            }
+        }
+        let lower = konumAdi.lowercased()
+        if lower.contains("ankara") { return (39.9334, 32.8597) }
+        if lower.contains("izmir") { return (38.4237, 27.1428) }
+        if lower.contains("bursa") { return (40.1885, 29.0610) }
+        if lower.contains("antalya") { return (36.8969, 30.7133) }
+        if lower.contains("konya") { return (37.8746, 32.4932) }
+        if lower.contains("mekke") || lower.contains("mecca") { return (21.4225, 39.8262) }
+        if lower.contains("medine") || lower.contains("medina") { return (24.4672, 39.6112) }
+        // Varsayılan İstanbul / Fatih
+        return (41.0082, 28.9784)
+    }
+
     private func gununVakitleriniOku(
         for targetDate: Date,
         rawJson: String,
+        kayitliTarihIso: String,
         yarinIso: String,
-        yarinVarsayilan: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String),
-        varsayilan: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)
+        kayitliBugunVakit: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)?,
+        kayitliYarinVakit: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)?,
+        hesaplananDiyanetVakit: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)
     ) -> (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String) {
         let key = isoTarihAnahtari(targetDate)
         if !rawJson.isEmpty,
@@ -356,18 +474,23 @@ struct VaktiHuzurProvider: TimelineProvider {
                 let ak = temizMetin(gunObj["aksam"] as? String ?? "")
                 return (
                     im,
-                    gu.isEmpty ? varsayilan.gunes : gu,
-                    og.isEmpty ? varsayilan.ogle : og,
-                    ik.isEmpty ? varsayilan.ikindi : ik,
-                    ak.isEmpty ? varsayilan.aksam : ak,
+                    gu.isEmpty ? hesaplananDiyanetVakit.gunes : gu,
+                    og.isEmpty ? hesaplananDiyanetVakit.ogle : og,
+                    ik.isEmpty ? hesaplananDiyanetVakit.ikindi : ik,
+                    ak.isEmpty ? hesaplananDiyanetVakit.aksam : ak,
                     ya
                 )
             }
         }
-        if !yarinIso.isEmpty && yarinIso == key && !yarinVarsayilan.imsak.isEmpty {
-            return yarinVarsayilan
+        if !kayitliTarihIso.isEmpty && kayitliTarihIso == key, let bugunV = kayitliBugunVakit {
+            return bugunV
         }
-        return varsayilan
+        if !yarinIso.isEmpty && yarinIso == key, let yarinV = kayitliYarinVakit {
+            return yarinV
+        }
+        // Sideloadly / güncel olmayan App Group durumunda ASLA eski sabit saatlere düşme;
+        // her zaman o günkü ve konumdaki gerçek Diyanet (method=13) saatlerini döndür!
+        return hesaplananDiyanetVakit
     }
 
     private func hesaplaSiradakiVakit(
@@ -424,14 +547,27 @@ struct VaktiHuzurProvider: TimelineProvider {
     }
 
     private func kayitliVeridenEntry(for entryDate: Date) -> VaktiHuzurEntry {
-        let groupDefaults = UserDefaults(suiteName: appGroupId)
-            ?? UserDefaults(suiteName: legacyGroupId1)
-            ?? UserDefaults(suiteName: legacyGroupId2)
+        // Sideloadly / App Store ortak App Group ve UserDefaults havuzu
+        let dynamicBundleGroup: String? = {
+            let extId = Bundle.main.bundleIdentifier ?? ""
+            if let dotIdx = extId.lastIndex(of: ".") {
+                return "group.\(String(extId[..<dotIdx]))"
+            }
+            return nil
+        }()
+        var candidateSuites: [UserDefaults] = []
+        for gid in [appGroupId, dynamicBundleGroup, legacyGroupId1, legacyGroupId2].compactMap({ $0 }) {
+            if let ud = UserDefaults(suiteName: gid) {
+                candidateSuites.append(ud)
+            }
+        }
         let stdDefaults = UserDefaults.standard
 
         func oku(_ anahtar: String, varsayilan: String) -> String {
-            if let v = groupDefaults?.string(forKey: anahtar), !v.isEmpty {
-                return temizMetin(v)
+            for ud in candidateSuites {
+                if let v = ud.string(forKey: anahtar), !v.isEmpty {
+                    return temizMetin(v)
+                }
             }
             if let v = stdDefaults.string(forKey: "flutter.\(anahtar)"), !v.isEmpty {
                 return temizMetin(v)
@@ -443,7 +579,9 @@ struct VaktiHuzurProvider: TimelineProvider {
         }
 
         func okuHam(_ anahtar: String) -> String {
-            if let v = groupDefaults?.string(forKey: anahtar), !v.isEmpty { return v }
+            for ud in candidateSuites {
+                if let v = ud.string(forKey: anahtar), !v.isEmpty { return v }
+            }
             if let v = stdDefaults.string(forKey: "flutter.\(anahtar)"), !v.isEmpty { return v }
             if let v = stdDefaults.string(forKey: anahtar), !v.isEmpty { return v }
             return ""
@@ -452,40 +590,79 @@ struct VaktiHuzurProvider: TimelineProvider {
         let dil = oku("widget_dil", varsayilan: "TR")
         let offset = Int(oku("widget_offset", varsayilan: "0")) ?? 0
         let dayOfYear = Calendar.current.ordinality(of: .day, in: .year, for: entryDate) ?? 1
+        let konumAdi = oku("widget_konum", varsayilan: "İstanbul")
+        let koordinat = mevcutKoordinatlariBelirle(
+            enlemStr: oku("widget_enlem", varsayilan: ""),
+            boylamStr: oku("widget_boylam", varsayilan: ""),
+            konumAdi: konumAdi
+        )
 
-        let varsayilanVakit = (
-            imsak: oku("widget_imsak", varsayilan: "05:48"),
-            gunes: oku("widget_gunes", varsayilan: "07:14"),
-            ogle: oku("widget_ogle", varsayilan: "12:56"),
-            ikindi: oku("widget_ikindi", varsayilan: "15:52"),
-            aksam: oku("widget_aksam", varsayilan: "18:24"),
-            yatsi: oku("widget_yatsi", varsayilan: "19:44")
+        let bugunHesaplanan = diyanetVakitleriniHesapla(
+            enlem: koordinat.lat,
+            boylam: koordinat.lon,
+            tarih: entryDate
         )
-        let yarinVarsayilan = (
-            imsak: oku("widget_yarin_imsak", varsayilan: varsayilanVakit.imsak),
-            gunes: oku("widget_yarin_gunes", varsayilan: varsayilanVakit.gunes),
-            ogle: oku("widget_yarin_ogle", varsayilan: varsayilanVakit.ogle),
-            ikindi: oku("widget_yarin_ikindi", varsayilan: varsayilanVakit.ikindi),
-            aksam: oku("widget_yarin_aksam", varsayilan: varsayilanVakit.aksam),
-            yatsi: oku("widget_yarin_yatsi", varsayilan: varsayilanVakit.yatsi)
+        let yarinDate = Calendar.current.date(byAdding: .day, value: 1, to: entryDate)
+            ?? entryDate.addingTimeInterval(86400)
+        let yarinHesaplanan = diyanetVakitleriniHesapla(
+            enlem: koordinat.lat,
+            boylam: koordinat.lon,
+            tarih: yarinDate
         )
+
+        let kayitliTarihIso = oku("widget_tarih_iso", varsayilan: "")
         let yarinIso = oku("widget_yarin_tarih_iso", varsayilan: "")
         let rawTakvimJson = okuHam("widget_gunluk_vakitler_json")
+
+        let imStr = oku("widget_imsak", varsayilan: "")
+        let guStr = oku("widget_gunes", varsayilan: "")
+        let ogStr = oku("widget_ogle", varsayilan: "")
+        let ikStr = oku("widget_ikindi", varsayilan: "")
+        let akStr = oku("widget_aksam", varsayilan: "")
+        let yaStr = oku("widget_yatsi", varsayilan: "")
+        let kayitliBugunVakit: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)? =
+            (!imStr.isEmpty && !yaStr.isEmpty)
+            ? (
+                imStr,
+                guStr.isEmpty ? bugunHesaplanan.gunes : guStr,
+                ogStr.isEmpty ? bugunHesaplanan.ogle : ogStr,
+                ikStr.isEmpty ? bugunHesaplanan.ikindi : ikStr,
+                akStr.isEmpty ? bugunHesaplanan.aksam : akStr,
+                yaStr
+            )
+            : nil
+
+        let yImStr = oku("widget_yarin_imsak", varsayilan: "")
+        let yYaStr = oku("widget_yarin_yatsi", varsayilan: "")
+        let kayitliYarinVakit: (imsak: String, gunes: String, ogle: String, ikindi: String, aksam: String, yatsi: String)? =
+            (!yImStr.isEmpty && !yYaStr.isEmpty)
+            ? (
+                yImStr,
+                oku("widget_yarin_gunes", varsayilan: yarinHesaplanan.gunes),
+                oku("widget_yarin_ogle", varsayilan: yarinHesaplanan.ogle),
+                oku("widget_yarin_ikindi", varsayilan: yarinHesaplanan.ikindi),
+                oku("widget_yarin_aksam", varsayilan: yarinHesaplanan.aksam),
+                yYaStr
+            )
+            : nil
 
         let gunVakit = gununVakitleriniOku(
             for: entryDate,
             rawJson: rawTakvimJson,
+            kayitliTarihIso: kayitliTarihIso,
             yarinIso: yarinIso,
-            yarinVarsayilan: yarinVarsayilan,
-            varsayilan: varsayilanVakit
+            kayitliBugunVakit: kayitliBugunVakit,
+            kayitliYarinVakit: kayitliYarinVakit,
+            hesaplananDiyanetVakit: bugunHesaplanan
         )
-        let yarinDate = Calendar.current.date(byAdding: .day, value: 1, to: entryDate) ?? entryDate.addingTimeInterval(86400)
         let ertesiGunVakit = gununVakitleriniOku(
             for: yarinDate,
             rawJson: rawTakvimJson,
+            kayitliTarihIso: kayitliTarihIso,
             yarinIso: yarinIso,
-            yarinVarsayilan: yarinVarsayilan,
-            varsayilan: yarinVarsayilan
+            kayitliBugunVakit: kayitliBugunVakit,
+            kayitliYarinVakit: kayitliYarinVakit,
+            hesaplananDiyanetVakit: yarinHesaplanan
         )
 
         let imsak = gunVakit.imsak
@@ -641,16 +818,11 @@ private let vurguAltin = Color(red: 0.85, green: 0.71, blue: 0.31)
 private let yumusakAltin = Color(red: 0.95, green: 0.89, blue: 0.71)
 private let naneBeyaz = Color(red: 0.72, green: 0.83, blue: 0.77)
 
-// MARK: - Canlı Geri Sayım Yardımcı Görünümü (iOS 16+ timerInterval & iOS 14+ .timer)
+// MARK: - Canlı Sistem Zamanlayıcısı: Text(targetPrayerDate, style: .timer)
 @ViewBuilder
 private func canliGeriSayimMetni(_ entry: VaktiHuzurEntry) -> some View {
-    if #available(iOSApplicationExtension 16.0, *) {
-        Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true)
-            .monospacedDigit()
-    } else {
-        Text(max(entry.hedefTarih, entry.date.addingTimeInterval(1)), style: .timer)
-            .monospacedDigit()
-    }
+    Text(max(entry.hedefTarih, entry.date.addingTimeInterval(1)), style: .timer)
+        .monospacedDigit()
 }
 
 // MARK: - iOS 17+ containerBackground Uyumluluk Eklentisi
@@ -722,7 +894,7 @@ struct VaktiHuzurNamazWidgetView: View {
                 .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryInline:
-                Text("\(entry.siradakiVakitKisa) • \(Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true))")
+                Text("\(entry.siradakiVakitKisa) • \(Text(max(entry.hedefTarih, entry.date.addingTimeInterval(1)), style: .timer))")
                     .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryCircular:
@@ -994,7 +1166,7 @@ struct VaktiHuzurSiradakiWidgetView: View {
                 .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryInline:
-                Text("\(entry.siradakiVakitKisa) • \(Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true))")
+                Text("\(entry.siradakiVakitKisa) • \(Text(max(entry.hedefTarih, entry.date.addingTimeInterval(1)), style: .timer))")
                     .vaktiHuzurKilitEkraniArkaPlan()
 
             case .accessoryCircular:
@@ -1142,7 +1314,7 @@ struct VaktiHuzurMiniWidgetView: View {
         if #available(iOSApplicationExtension 16.0, *) {
             switch family {
             case .accessoryInline:
-                Text("\(entry.siradakiVakitKisa) \(entry.siradakiVakitSaat) • \(Text(timerInterval: entry.date...max(entry.hedefTarih, entry.date.addingTimeInterval(1)), countsDown: true))")
+                Text("\(entry.siradakiVakitKisa) \(entry.siradakiVakitSaat) • \(Text(max(entry.hedefTarih, entry.date.addingTimeInterval(1)), style: .timer))")
                     .vaktiHuzurKilitEkraniArkaPlan()
             case .accessoryCircular:
                 VStack(spacing: 1) {

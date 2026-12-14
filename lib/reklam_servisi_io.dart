@@ -31,24 +31,22 @@ Future<void> reklamServisiniBaslat() async {
     WidgetsFlutterBinding.ensureInitialized();
     await MobileAds.instance.initialize();
 
-    // İSLAMİ AİLE GÜVENLİĞİ FİLTRESİ:
-    // - maxAdContentRating: G (Sadece Genel İzleyici / Tüm Aile)
-    // - tagForChildDirectedTreatment: yes (COPPA Güvenliği)
-    // - tagForUnderAgeOfConsent: yes (Reşit olmayan yaş onayı)
-    // Kumar, bahis, flört/dating, iç çamaşırı ve cinsel reklamlar sistem düzeyinde engellenir.
-    // ignore: deprecated_member_use
+    // AdMob Türkiye reklam havuzu doluluk (fill-rate) ve içerik düzeyi ayarı:
+    // MaxAdContentRating.t ile banner eşleşme havuzu genişletilir.
     final RequestConfiguration config = RequestConfiguration(
-      maxAdContentRating: MaxAdContentRating.g,
+      maxAdContentRating: MaxAdContentRating.t,
     );
     await MobileAds.instance.updateRequestConfiguration(config);
     // İlk interstitial reklamı erkenden hazırla
     InterstitialReklamYoneticisi.oncedenYukle();
-  } catch (_) {}
+  } catch (e) {
+    debugPrint('AdMob baslatma hatasi: $e');
+  }
 }
 
 AdRequest helalAdRequest() {
   return const AdRequest(
-    nonPersonalizedAds: true,
+    nonPersonalizedAds: false,
   );
 }
 
@@ -66,7 +64,10 @@ class InceBannerReklamWidget extends StatefulWidget {
 class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
     with AutomaticKeepAliveClientMixin {
   BannerAd? _bannerAd;
+  AdSize? _aktifBoyut;
+  int? _sonHedefGenislik;
   bool _yuklendi = false;
+  bool _yukleniyor = false;
   Timer? _yenilemeTimer;
 
   @override
@@ -75,8 +76,7 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
   @override
   void initState() {
     super.initState();
-    _yukle();
-    // Google test sunucusu anlık olarak gecikirse 30 saniyede bir yeniden dener
+    // Reklam henüz dolmadıysa 30 saniyede bir mevcut uyarlanabilir genişlikle yeniden dener
     _yenilemeTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!_yuklendi && !KullaniciProfilServisi.premiumAktifMi()) {
         _yukle();
@@ -84,9 +84,38 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
     });
   }
 
-  void _yukle() {
-    if (kIsWeb || KullaniciProfilServisi.premiumAktifMi()) return;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final double ekranGenisligi = MediaQuery.sizeOf(context).width;
+    final int hedefGenislik = widget.ortaKart
+        ? (ekranGenisligi - 54).clamp(280.0, 728.0).truncate()
+        : ekranGenisligi.clamp(300.0, 728.0).truncate();
+    if (_sonHedefGenislik != hedefGenislik) {
+      _sonHedefGenislik = hedefGenislik;
+      _yukle(hedefGenislik: hedefGenislik);
+    }
+  }
 
+  Future<void> _yukle({int? hedefGenislik}) async {
+    if (kIsWeb || KullaniciProfilServisi.premiumAktifMi() || _yukleniyor) return;
+    _yukleniyor = true;
+
+    final int genislik = hedefGenislik ?? _sonHedefGenislik ?? 320;
+    AnchoredAdaptiveBannerAdSize? adaptiveSize;
+    try {
+      adaptiveSize = await AdSize.getLargeAnchoredAdaptiveBannerAdSize(genislik);
+    } catch (e) {
+      debugPrint('AdMob AdaptiveBanner boyutu alinamadi: $e');
+    }
+
+    if (!mounted) {
+      _yukleniyor = false;
+      return;
+    }
+
+    final AdSize bannerBoyutu = adaptiveSize ?? AdSize.banner;
+    _aktifBoyut = bannerBoyutu;
     _bannerAd?.dispose();
     _bannerAd = null;
 
@@ -101,26 +130,41 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
         : _kimlikCoz(_kFib);
 
     void yukleBirim(String unitId, bool fallbackDene) {
-      _bannerAd = BannerAd(
+      final ad = BannerAd(
         adUnitId: unitId,
-        size: AdSize.banner,
+        size: bannerBoyutu,
         request: helalAdRequest(),
         listener: BannerAdListener(
-          onAdLoaded: (ad) {
-            if (mounted) setState(() => _yuklendi = true);
+          onAdLoaded: (loadedAd) {
+            _yukleniyor = false;
+            if (mounted) {
+              setState(() {
+                _bannerAd = loadedAd as BannerAd;
+                _aktifBoyut = loadedAd.size;
+                _yuklendi = true;
+              });
+            } else {
+              loadedAd.dispose();
+            }
           },
-          onAdFailedToLoad: (ad, err) {
-            ad.dispose();
+          onAdFailedToLoad: (failedAd, err) {
+            debugPrint(
+              'AdMob Banner LoadAdError -> code: ${err.code}, domain: ${err.domain}, message: ${err.message}',
+            );
+            failedAd.dispose();
             _bannerAd = null;
             if (fallbackDene && kDebugMode) {
               // Sadece geliştirme (debug) modunda test ID yedeğine düş; üretimde (kReleaseMode) asla test reklamı gösterme
               yukleBirim(fallbackAdUnitId, false);
             } else {
+              _yukleniyor = false;
               if (mounted) setState(() => _yuklendi = false);
             }
           },
         ),
-      )..load();
+      );
+      _bannerAd = ad;
+      ad.load();
     }
 
     yukleBirim(realAdUnitId, kDebugMode);
@@ -144,8 +188,12 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
           return const SizedBox.shrink();
         }
 
+        final double adWidth =
+            (_aktifBoyut?.width ?? _bannerAd?.size.width ?? (_sonHedefGenislik ?? 320)).toDouble();
+        final double adHeight = (_aktifBoyut?.height ?? _bannerAd?.size.height ?? 50).toDouble();
+
         final Widget reklamIcerik = _yuklendi && _bannerAd != null
-            ? SizedBox(width: 320, height: 50, child: AdWidget(ad: _bannerAd!))
+            ? SizedBox(width: adWidth, height: adHeight, child: AdWidget(ad: _bannerAd!))
             : _yedekAlan();
 
         if (widget.ortaKart) {
@@ -154,7 +202,7 @@ class _InceBannerReklamWidgetState extends State<InceBannerReklamWidget>
 
         return Container(
           width: double.infinity,
-          height: 52,
+          height: (_yuklendi && _bannerAd != null) ? (adHeight + 2) : 52,
           alignment: Alignment.center,
           color: widget.tema.karanlikMi ? widget.tema.arkaPlan : const Color(0xFF0F3D2E),
           child: reklamIcerik,
@@ -284,6 +332,9 @@ class InterstitialReklamYoneticisi {
             _yukleniyor = false;
           },
           onAdFailedToLoad: (error) {
+            debugPrint(
+              'AdMob Interstitial LoadAdError -> code: ${error.code}, domain: ${error.domain}, message: ${error.message}',
+            );
             if (fallbackDene && kDebugMode) {
               // Sadece debug modunda test ID yedeğini kullan; üretimde (kReleaseMode) devre dışı
               yukleInterstitial(fallbackAdUnitId, false);

@@ -1,28 +1,69 @@
 workflows:
-  vakti-huzur-all-platforms:
-    name: Vakt-i Huzur (Android APK + AAB & iOS IPA)
+  ios-release-testflight:
+    name: Vakt-i Beraat iOS (App Store / TestFlight)
     max_build_duration: 60
     instance_type: mac_mini_m2
+
+    integrations:
+      app_store_connect: codemagic_app_store_connect
+
     environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.berat.vaktiberaat
+      vars:
+        BUNDLE_ID: "com.berat.vaktiberaat"
+        WIDGET_BUNDLE_ID: "com.berat.vaktiberaat.VaktiHuzurWidget"
+        XCODE_WORKSPACE: "ios/Runner.xcworkspace"
+        XCODE_SCHEME: "Runner"
       flutter: stable
       xcode: latest
       cocoapods: default
+
     scripts:
-      - name: Flutter Bağımlılıklarını Yükle
+      - name: Xcode projesine otomatik kod imzalama profillerini uygula
         script: |
+          xcode-project use-profiles --project ios/Runner.xcodeproj
+
+      - name: Flutter bağımlılıklarını yükle
+        script: |
+          flutter precache --ios
           flutter pub get
-      - name: Android APK (Vakt-i_Huzur.apk) ve Play Store AAB Üret
+
+      - name: CocoaPods bağımlılıklarını yükle (varsa)
         script: |
-          flutter build apk --release --no-tree-shake-icons
-          cp build/app/outputs/flutter-apk/app-release.apk Vakt-i_Huzur.apk
-          flutter build appbundle --release --no-tree-shake-icons
-      - name: iOS (.ipa) Paketi Üret
+          if [ -f ios/Podfile ]; then
+            find . -name "Podfile" -execdir pod install --repo-update \;
+          else
+            echo "ios/Podfile bulunamadı; Flutter Swift Package Manager akışı kullanılacak."
+          fi
+
+      - name: TestFlight sürüm numarasını hesapla ve imzalı IPA derle
         script: |
-          flutter build ios --release --no-codesign --no-tree-shake-icons
-          mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r Vakt-i_Huzur_iOS.ipa Payload
+          LATEST_BUILD_NUMBER=""
+          if [ -n "${APP_STORE_APPLE_ID:-}" ]; then
+            LATEST_BUILD_NUMBER=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" || true)
+          fi
+
+          if [ -n "$LATEST_BUILD_NUMBER" ]; then
+            BUILD_NUMBER=$((LATEST_BUILD_NUMBER + 1))
+          else
+            BUILD_NUMBER=$((6 + ${PROJECT_BUILD_NUMBER:-1}))
+          fi
+
+          echo "Kullanılacak iOS Build Number: $BUILD_NUMBER"
+          flutter build ipa --release \
+            --no-tree-shake-icons \
+            --build-number="$BUILD_NUMBER" \
+            --export-options-plist=/Users/builder/export_options.plist
+
     artifacts:
-      - Vakt-i_Huzur.apk
-      - build/app/outputs/bundle/release/*.aab
-      - Vakt-i_Huzur_iOS.ipa
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - flutter_drive.log
+
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false

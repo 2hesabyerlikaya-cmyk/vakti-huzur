@@ -188,8 +188,19 @@ class SehirKoordinat {
   final String ulke;
   final double enlem;
   final double boylam;
+  final List<String> takmaAdlar;
+  final String? ianaSaatDilimi;
 
-  const SehirKoordinat(this.ad, this.ulke, this.enlem, this.boylam);
+  const SehirKoordinat(
+    this.ad,
+    this.ulke,
+    this.enlem,
+    this.boylam, {
+    this.takmaAdlar = const [],
+    this.ianaSaatDilimi,
+  });
+
+  String get gorunenAd => ulke == 'Türkiye' ? ad : '$ad, $ulke';
 }
 
 class NamazVeKonumServisi {
@@ -272,9 +283,31 @@ class NamazVeKonumServisi {
     return dunyaYaricapiKm * c;
   }
 
-  /// Verilen koordinata en yakın Türkiye İl ve İlçesini 973 ilçelik yerleşik haritadan bulur.
-  /// Ekranda asla "37.87, 32.48" gibi koordinat rakamı yazmaması için %100 çevrimdışı garantili çözüm sunar.
+  static bool _turkiyeSinirlarindaMi(double enlem, double boylam) {
+    return enlem >= 35.8 && enlem <= 42.2 && boylam >= 25.6 && boylam <= 44.9;
+  }
+
+  /// Verilen koordinata en yakın şehir/ilçeyi yerel listeden %100 çevrimdışı bulur.
+  /// Türkiye dışındaysa Avrupa / Suudi Arabistan / Dünya şehirlerinden en yakınını döndürür.
   static String enYakinIlIlceBul(double enlem, double boylam) {
+    if (!_turkiyeSinirlarindaMi(enlem, boylam)) {
+      SehirKoordinat? enYakinYurtDisi;
+      double minUzaklik = double.infinity;
+      for (final s in kTurkiye81IlVeDunyaSehirleri) {
+        if (s.ulke == 'Türkiye') continue;
+        final dLat = enlem - s.enlem;
+        final dLon = (boylam - s.boylam) * math.cos(enlem * math.pi / 180.0);
+        final distSq = dLat * dLat + dLon * dLon;
+        if (distSq < minUzaklik) {
+          minUzaklik = distSq;
+          enYakinYurtDisi = s;
+        }
+      }
+      if (enYakinYurtDisi != null && minUzaklik < 16.0) {
+        return enYakinYurtDisi.gorunenAd;
+      }
+    }
+
     IlVeri? enYakinIl;
     IlceVeri? enYakinIlce;
     double minMesafeKare = double.infinity;
@@ -615,12 +648,17 @@ class NamazVeKonumServisi {
   }
 
   /// T.C. Diyanet İşleri Başkanlığı Resmi API (ezanvakti.emushaf.net) üzerinden
-  /// 1 dakika bile sapma olmadan birebir resmi Diyanet takvimini (bugün + yarın + 30 günlük takvim) çeker.
+  /// Türkiye şehirleri için 30 günlük takvimi çeker. Yurt dışı koordinatlarda boşa beklememek için anında atlanır.
   static Future<({Map<String, String> bugun, Map<String, Map<String, String>> takvim})?>
       _resmiDiyanetEmushafVakitleriniDene(
     String konumAdi,
-    DateTime simdi,
-  ) async {
+    DateTime simdi, {
+    double? enlem,
+    double? boylam,
+  }) async {
+    if (enlem != null && boylam != null && !_turkiyeSinirlarindaMi(enlem, boylam)) {
+      return null;
+    }
     try {
       // konumAdi genelde "İstanbul / Üsküdar" veya "Konya / Selçuklu" formatındadır
       final parcalar = konumAdi
@@ -636,7 +674,7 @@ class NamazVeKonumServisi {
       // Türkiye'nin 81 ilinde SehirID 500..580 arasındadır (alfabetik sıra)
       final sehirResp = await http
           .get(Uri.parse('https://ezanvakti.emushaf.net/sehirler/2'))
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 3));
       if (sehirResp.statusCode != 200) return null;
 
       final sehirList = jsonDecode(sehirResp.body) as List<dynamic>;
@@ -654,7 +692,7 @@ class NamazVeKonumServisi {
 
       final ilceResp = await http
           .get(Uri.parse('https://ezanvakti.emushaf.net/ilceler/$sehirId'))
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 3));
       if (ilceResp.statusCode != 200) return null;
 
       final ilceList = jsonDecode(ilceResp.body) as List<dynamic>;
@@ -681,7 +719,7 @@ class NamazVeKonumServisi {
 
       final vakitResp = await http
           .get(Uri.parse('https://ezanvakti.emushaf.net/vakitler/$hedefIlceId'))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 3));
       if (vakitResp.statusCode != 200) return null;
 
       final vakitList = jsonDecode(vakitResp.body) as List<dynamic>;
@@ -728,6 +766,121 @@ class NamazVeKonumServisi {
     }
   }
 
+  static double _avrupaYazSaatiOfsetSaat(DateTime tarih) {
+    // AB Yaz Saati (CEST): Mart son Pazar -> Ekim son Pazar (+2), aksi halde CET (+1)
+    int sonPazarGunu(int yil, int ay) {
+      final sonGun = DateTime(yil, ay + 1, 0);
+      final geri = sonGun.weekday % 7; // Pazar -> 0, Pazartesi -> 1 ...
+      return sonGun.day - geri;
+    }
+
+    final martBas = DateTime(tarih.year, 3, sonPazarGunu(tarih.year, 3));
+    final ekimBit = DateTime(tarih.year, 10, sonPazarGunu(tarih.year, 10));
+    final gun = DateTime(tarih.year, tarih.month, tarih.day);
+    final yazSaati = !gun.isBefore(martBas) && gun.isBefore(ekimBit);
+    return yazSaati ? 2.0 : 1.0;
+  }
+
+  /// Koordinat ve tarih için yerel UTC ofsetini (saat) belirler (Avrupa CET/CEST, Türkiye/Suudi Arabistan +3)
+  static double _sehirUtcOfsetSaat(double enlem, double boylam, DateTime tarih) {
+    // Avrupa (Almanya, Fransa, Avusturya, Hollanda, Belçika)
+    if (enlem >= 41.0 && enlem <= 56.0 && boylam >= -5.5 && boylam <= 18.5) {
+      return _avrupaYazSaatiOfsetSaat(tarih);
+    }
+    // Türkiye & Suudi Arabistan (sabit UTC+3)
+    if ((enlem >= 35.5 && enlem <= 42.5 && boylam >= 25.5 && boylam <= 45.0) ||
+        (enlem >= 16.0 && enlem <= 32.5 && boylam >= 34.0 && boylam <= 56.0)) {
+      return 3.0;
+    }
+    return tarih.timeZoneOffset.inMinutes / 60.0;
+  }
+
+  static String _saatOndaliktenMetne(double saat) {
+    double norm = saat % 24.0;
+    if (norm < 0) norm += 24.0;
+    final toplamDk = (norm * 60.0).round() % (24 * 60);
+    final h = toplamDk ~/ 60;
+    final m = toplamDk % 60;
+    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
+  }
+
+  /// Çevrimdışı / uçak modu için Diyanet uyumlu (Fajr 18°, Isha 17°, Standart Asr) astronomik vakit hesabı.
+  static Map<String, String> _cevrimdisiDiyanetGunuHesapla(
+    double enlem,
+    double boylam,
+    DateTime tarih,
+  ) {
+    final utcOfset = _sehirUtcOfsetSaat(enlem, boylam, tarih);
+    final gunNo = tarih.difference(DateTime(tarih.year, 1, 1)).inDays + 1;
+    final gamma = 2.0 * math.pi / 365.0 * (gunNo - 1);
+    final eqTimeDk = 229.18 *
+        (0.000075 +
+            0.001868 * math.cos(gamma) -
+            0.032077 * math.sin(gamma) -
+            0.014615 * math.cos(2 * gamma) -
+            0.040849 * math.sin(2 * gamma));
+    final decl = 0.006918 -
+        0.399912 * math.cos(gamma) +
+        0.070257 * math.sin(gamma) -
+        0.006758 * math.cos(2 * gamma) +
+        0.000907 * math.sin(2 * gamma) -
+        0.002697 * math.cos(3 * gamma) +
+        0.00148 * math.sin(3 * gamma);
+
+    final latRad = enlem * math.pi / 180.0;
+    final ogle = 12.0 + utcOfset - (boylam / 15.0) - (eqTimeDk / 60.0);
+
+    double saatAcisiSaat(double aciDerece, {required double yedekSaat}) {
+      final altRad = aciDerece * math.pi / 180.0;
+      final denom = math.cos(latRad) * math.cos(decl);
+      if (denom.abs() < 1e-6) return yedekSaat;
+      final cosH = (math.sin(altRad) - math.sin(latRad) * math.sin(decl)) / denom;
+      if (cosH < -1.0 || cosH > 1.0) return yedekSaat;
+      return (math.acos(cosH) * 180.0 / math.pi) / 15.0;
+    }
+
+    final gunesFark = saatAcisiSaat(-0.833, yedekSaat: 6.0);
+    final imsakFark = saatAcisiSaat(-18.0, yedekSaat: gunesFark + 1.5);
+    final yatsiFark = saatAcisiSaat(-17.0, yedekSaat: gunesFark + 1.4);
+
+    // İkindi (Şafii/Diyanet standart gölge katsayısı = 1)
+    final asrAciRad = math.atan(1.0 / (1.0 + math.tan((latRad - decl).abs())));
+    final ikindiFark = saatAcisiSaat(asrAciRad * 180.0 / math.pi, yedekSaat: gunesFark * 0.55);
+
+    // Diyanet temkin payları (dk): Öğle +5, Akşam +7, Güneş -7
+    final imsakSaat = ogle - imsakFark;
+    final gunesSaat = ogle - gunesFark - (7.0 / 60.0);
+    final ogleSaat = ogle + (5.0 / 60.0);
+    final ikindiSaat = ogle + ikindiFark;
+    final aksamSaat = ogle + gunesFark + (7.0 / 60.0);
+    final yatsiSaat = ogle + yatsiFark;
+
+    return {
+      'imsak': _saatOndaliktenMetne(imsakSaat),
+      'gunes': _saatOndaliktenMetne(gunesSaat),
+      'ogle': _saatOndaliktenMetne(ogleSaat),
+      'ikindi': _saatOndaliktenMetne(ikindiSaat),
+      'aksam': _saatOndaliktenMetne(aksamSaat),
+      'yatsi': _saatOndaliktenMetne(yatsiSaat),
+    };
+  }
+
+  static Map<String, Map<String, String>> _cevrimdisiDiyanetCokGunlukTakvim(
+    double enlem,
+    double boylam,
+    DateTime baslangic, {
+    int gunSayisi = 7,
+  }) {
+    final takvim = <String, Map<String, String>>{};
+    final baz = DateTime(baslangic.year, baslangic.month, baslangic.day);
+    for (int i = 0; i < gunSayisi; i++) {
+      final gun = DateTime(baz.year, baz.month, baz.day + i);
+      takvim[CanliNamazVakitleriModel.isoTarihAnahtari(gun)] =
+          _cevrimdisiDiyanetGunuHesapla(enlem, boylam, gun);
+    }
+    return takvim;
+  }
+
   static Future<Map<String, Map<String, String>>> _aladhanCokGunlukTakvimGetir(
     double enlem,
     double boylam,
@@ -745,7 +898,7 @@ class NamazVeKonumServisi {
                 'https://api.aladhan.com/v1/calendar/$yil/$ay?latitude=$enlem&longitude=$boylam&method=13&school=0',
               ),
             )
-            .timeout(const Duration(seconds: 7));
+            .timeout(const Duration(seconds: 4));
         if (resp.statusCode != 200) continue;
         final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
         final dataList = decoded['data'];
@@ -794,17 +947,22 @@ class NamazVeKonumServisi {
         ? enYakinIlIlceBul(enlem, boylam)
         : konumAdi;
 
-    // 1. Resmi Diyanet (emushaf 30 günlük), Aladhan günlük ve Aladhan aylık takvimi paralel sorgula
+    // 1. Resmi Diyanet (yalnızca Türkiye için), Aladhan günlük ve Aladhan aylık takvimi paralel sorgula (kısa timeout)
     try {
       final results = await Future.wait<dynamic>([
-        _resmiDiyanetEmushafVakitleriniDene(temizKonumAdi, simdi),
+        _resmiDiyanetEmushafVakitleriniDene(
+          temizKonumAdi,
+          simdi,
+          enlem: enlem,
+          boylam: boylam,
+        ),
         http
             .get(
               Uri.parse(
                 'https://api.aladhan.com/v1/timings/$tarihStr?latitude=$enlem&longitude=$boylam&method=13&school=0',
               ),
             )
-            .timeout(const Duration(seconds: 8))
+            .timeout(const Duration(seconds: 4))
             .then<http.Response?>((r) => r)
             .catchError((_) => null),
         _aladhanCokGunlukTakvimGetir(enlem, boylam, simdi),
@@ -919,7 +1077,10 @@ class NamazVeKonumServisi {
     } catch (_) {}
 
     final kayitli = hafizadakiSonVakitleriGetir();
-    if (kayitli != null) {
+    final ayniBolgeMi = kayitli != null &&
+        (kayitli.enlem - enlem).abs() < 0.6 &&
+        (kayitli.boylam - boylam).abs() < 0.6;
+    if (ayniBolgeMi) {
       final bugunVakit = kayitli.tarihIcinVakitler(simdi);
       return CanliNamazVakitleriModel(
         konumAdi: temizKonumAdi,
@@ -945,19 +1106,22 @@ class NamazVeKonumServisi {
       );
     }
 
-    return CanliNamazVakitleriModel(
+    // İnternet yoksa (uçak modu) veya farklı şehir ilk kez seçildiyse: yerel Diyanet astronomik hesabını anında üret
+    final yerelTakvim = _cevrimdisiDiyanetCokGunlukTakvim(enlem, boylam, simdi, gunSayisi: 7);
+    final yerelBugun = yerelTakvim[bugunIso] ?? _cevrimdisiDiyanetGunuHesapla(enlem, boylam, simdi);
+    final yerelModel = CanliNamazVakitleriModel(
       konumAdi: temizKonumAdi,
       enlem: enlem,
       boylam: boylam,
-      imsak: '06:05',
-      gunes: '07:31',
-      ogle: '12:53',
-      ikindi: '15:38',
-      aksam: '18:04',
-      yatsi: '19:25',
-      hicriTarihTr: '24 Cemâziyelevvel 1448',
-      hicriTarihEn: '24 Jumada al-Ula 1448 AH',
-      hicriTarihAr: '٢٤ جمادى الأولى ١٤٤٨ هـ',
+      imsak: yerelBugun['imsak']!,
+      gunes: yerelBugun['gunes']!,
+      ogle: yerelBugun['ogle']!,
+      ikindi: yerelBugun['ikindi']!,
+      aksam: yerelBugun['aksam']!,
+      yatsi: yerelBugun['yatsi']!,
+      hicriTarihTr: kayitli?.hicriTarihTr ?? 'Hicrî Takvim',
+      hicriTarihEn: kayitli?.hicriTarihEn ?? 'Hijri Calendar',
+      hicriTarihAr: kayitli?.hicriTarihAr ?? 'التقويم الهجري',
       miladiTarihTr: miladi['TR']!,
       miladiTarihEn: miladi['EN']!,
       miladiTarihAr: miladi['AR']!,
@@ -965,7 +1129,10 @@ class NamazVeKonumServisi {
       kabeMesafeKm: kabeMesafeHesaplaKm(enlem, boylam),
       gpsKaynakliMi: gpsKaynakliMi,
       tarihIso: bugunIso,
+      gunlukVakitTakvimi: yerelTakvim,
     );
+    vakitleriHafizayaKaydet(yerelModel);
+    return yerelModel;
   }
 
   /// Kullanıcının seçtiği veya yazdığı İl / İlçe adına göre koordinat ve Diyanet namaz vakitlerini çeker
@@ -1012,26 +1179,40 @@ class NamazVeKonumServisi {
       }
     }
 
-    // 2. Dünya şehirleri listesinden kontrol
+    // 2. Dünya / Avrupa / Suudi Arabistan şehirleri listesinden hızlı yerel eşleşme (Nominatim'e düşmeden)
+    final ilkParca = _normTr(temizSorgu.split(RegExp(r'[,/(\-]')).first);
     for (final s in kTurkiye81IlVeDunyaSehirleri) {
-      if (_normTr(s.ad) == normSorgu) {
+      final normAd = _normTr(s.ad);
+      final normGorunen = _normTr(s.gorunenAd);
+      final normSlash = _normTr('${s.ad} / ${s.ulke}');
+      final normTers = _normTr('${s.ulke} / ${s.ad}');
+      final takmaEslesme = s.takmaAdlar.any((t) {
+        final nt = _normTr(t);
+        return nt == normSorgu || nt == ilkParca;
+      });
+      if (normAd == normSorgu ||
+          normAd == ilkParca ||
+          normGorunen == normSorgu ||
+          normSlash == normSorgu ||
+          normTers == normSorgu ||
+          takmaEslesme) {
         return koordinatlaVakitleriGetir(
           enlem: s.enlem,
           boylam: s.boylam,
-          konumAdi: s.ulke == 'Türkiye' ? s.ad : '${s.ad}, ${s.ulke}',
+          konumAdi: s.gorunenAd,
         );
       }
     }
 
-    // 3. OpenStreetMap Nominatim ile dünya genelinde il/ilçe/şehir koordinatı bul
+    // 3. OpenStreetMap Nominatim ile dünya genelinde il/ilçe/şehir koordinatı bul (kısa timeout)
     try {
       final geoUri = Uri.parse(
         'https://nominatim.openstreetmap.org/search?format=json&q=${Uri.encodeComponent(temizSorgu)}&limit=1&accept-language=tr',
       );
       final geoResp = await http.get(
         geoUri,
-        headers: {'User-Agent': 'VaktiHuzurApp/2.0'},
-      ).timeout(const Duration(seconds: 6));
+        headers: {'User-Agent': 'VaktiBeraatApp/1.2'},
+      ).timeout(const Duration(seconds: 3));
       if (geoResp.statusCode == 200) {
         final list = jsonDecode(geoResp.body) as List<dynamic>;
         if (list.isNotEmpty) {
@@ -1196,16 +1377,14 @@ class NamazVeKonumServisi {
       } catch (_) {}
     }
 
-    // 6. Reverse Geocoding Aşaması 3 (%100 Garantili Yerel 81 İl / 973 İlçe Haritası):
-    // Türkiye sınırları içindeyse veya internetten ilçe adı alınamadıysa asla koordinat rakamı yazma,
-    // doğrudan "İstanbul / Üsküdar" veya "Konya / Selçuklu" formatında en yakın İl / İlçe adını ata!
+    // 6. Reverse Geocoding Aşaması 3 (%100 Garantili Yerel Türkiye + Avrupa/Suudi Arabistan Haritası):
+    // Türkiye dışındaysa Avrupa/Suudi şehirlerinden, Türkiye içindeyse 81 İl / 973 İlçe haritasından eşleştir.
     if (sehirIlceAdi == null ||
         sehirIlceAdi.isEmpty ||
-        !sehirIlceAdi.contains('/') ||
-        (lat >= 35.8 && lat <= 42.2 && lon >= 25.6 && lon <= 44.9)) {
-      final yerelIlIlce = enYakinIlIlceBul(lat, lon);
-      if (sehirIlceAdi == null || !sehirIlceAdi.contains('/')) {
-        sehirIlceAdi = yerelIlIlce;
+        (_turkiyeSinirlarindaMi(lat, lon) && !sehirIlceAdi.contains('/'))) {
+      final yerelAd = enYakinIlIlceBul(lat, lon);
+      if (sehirIlceAdi == null || sehirIlceAdi.isEmpty || (_turkiyeSinirlarindaMi(lat, lon) && !sehirIlceAdi.contains('/'))) {
+        sehirIlceAdi = yerelAd;
       }
     }
 
@@ -1301,16 +1480,59 @@ const List<SehirKoordinat> kTurkiye81IlVeDunyaSehirleri = [
   SehirKoordinat('Yalova', 'Türkiye', 40.6500, 29.2667),
   SehirKoordinat('Tunceli', 'Türkiye', 39.1079, 39.5401),
   SehirKoordinat('Bayburt', 'Türkiye', 40.2552, 40.2249),
-  // Seçkin İslam ve Dünya Merkezleri
-  SehirKoordinat('Mekke-i Mükerreme', 'Suudi Arabistan', 21.4225, 39.8262),
-  SehirKoordinat('Medine-i Münevvere', 'Suudi Arabistan', 24.4672, 39.6112),
-  SehirKoordinat('Kudüs (Mescid-i Aksâ)', 'Filistin', 31.7767, 35.2345),
-  SehirKoordinat('Lefkoşa', 'KKTC', 35.1856, 33.3823),
-  SehirKoordinat('Bakü', 'Azerbaycan', 40.4093, 49.8671),
-  SehirKoordinat('Saraybosna', 'Bosna-Hersek', 43.8563, 18.4131),
-  SehirKoordinat('Kahire', 'Mısır', 30.0444, 31.2357),
-  SehirKoordinat('Berlin', 'Almanya', 52.5200, 13.4050),
-  SehirKoordinat('Londra', 'İngiltere', 51.5074, -0.1278),
+  // Avrupa — Almanya (13 Büyük Şehir)
+  SehirKoordinat('Berlin', 'Almanya', 52.5200, 13.4050, takmaAdlar: ['Berlin'], ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Münih', 'Almanya', 48.1351, 11.5820, takmaAdlar: ['München', 'Munich', 'Munchen'], ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Frankfurt', 'Almanya', 50.1109, 8.6821, takmaAdlar: ['Frankfurt am Main'], ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Köln', 'Almanya', 50.9375, 6.9603, takmaAdlar: ['Cologne', 'Koeln'], ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Hamburg', 'Almanya', 53.5511, 9.9937, ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Stuttgart', 'Almanya', 48.7758, 9.1829, ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Düsseldorf', 'Almanya', 51.2277, 6.7735, takmaAdlar: ['Duesseldorf', 'Dusseldorf'], ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Dortmund', 'Almanya', 51.5136, 7.4653, ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Essen', 'Almanya', 51.4556, 7.0116, ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Leipzig', 'Almanya', 51.3397, 12.3731, ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Bremen', 'Almanya', 53.0793, 8.8017, ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Hannover', 'Almanya', 52.3759, 9.7320, takmaAdlar: ['Hanover'], ianaSaatDilimi: 'Europe/Berlin'),
+  SehirKoordinat('Nürnberg', 'Almanya', 49.4521, 11.0767, takmaAdlar: ['Nuremberg', 'Nuernberg'], ianaSaatDilimi: 'Europe/Berlin'),
+  // Avrupa — Fransa (8 Büyük Şehir)
+  SehirKoordinat('Paris', 'Fransa', 48.8566, 2.3522, ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Lyon', 'Fransa', 45.7640, 4.8357, ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Marsilya', 'Fransa', 43.2965, 5.3698, takmaAdlar: ['Marseille'], ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Strazburg', 'Fransa', 48.5734, 7.7521, takmaAdlar: ['Strasbourg'], ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Lille', 'Fransa', 50.6292, 3.0573, ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Toulouse', 'Fransa', 43.6047, 1.4442, ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Nice', 'Fransa', 43.7102, 7.2620, ianaSaatDilimi: 'Europe/Paris'),
+  SehirKoordinat('Bordeaux', 'Fransa', 44.8378, -0.5792, ianaSaatDilimi: 'Europe/Paris'),
+  // Avrupa — Avusturya (5 Büyük Şehir)
+  SehirKoordinat('Viyana', 'Avusturya', 48.2082, 16.3738, takmaAdlar: ['Wien', 'Vienna'], ianaSaatDilimi: 'Europe/Vienna'),
+  SehirKoordinat('Salzburg', 'Avusturya', 47.8095, 13.0550, ianaSaatDilimi: 'Europe/Vienna'),
+  SehirKoordinat('Graz', 'Avusturya', 47.0707, 15.4395, ianaSaatDilimi: 'Europe/Vienna'),
+  SehirKoordinat('Linz', 'Avusturya', 48.3069, 14.2858, ianaSaatDilimi: 'Europe/Vienna'),
+  SehirKoordinat('Innsbruck', 'Avusturya', 47.2692, 11.4041, ianaSaatDilimi: 'Europe/Vienna'),
+  // Avrupa — Hollanda (5 Büyük Şehir)
+  SehirKoordinat('Amsterdam', 'Hollanda', 52.3676, 4.9041, ianaSaatDilimi: 'Europe/Amsterdam'),
+  SehirKoordinat('Rotterdam', 'Hollanda', 51.9244, 4.4777, ianaSaatDilimi: 'Europe/Amsterdam'),
+  SehirKoordinat('Lahey (Den Haag)', 'Hollanda', 52.0705, 4.3007, takmaAdlar: ['Lahey', 'Den Haag', 'The Hague'], ianaSaatDilimi: 'Europe/Amsterdam'),
+  SehirKoordinat('Utrecht', 'Hollanda', 52.0907, 5.1214, ianaSaatDilimi: 'Europe/Amsterdam'),
+  SehirKoordinat('Eindhoven', 'Hollanda', 51.4416, 5.4697, ianaSaatDilimi: 'Europe/Amsterdam'),
+  // Avrupa — Belçika (4 Büyük Şehir)
+  SehirKoordinat('Brüksel', 'Belçika', 50.8503, 4.3517, takmaAdlar: ['Brussels', 'Bruxelles', 'Brussel'], ianaSaatDilimi: 'Europe/Brussels'),
+  SehirKoordinat('Anvers', 'Belçika', 51.2194, 4.4025, takmaAdlar: ['Antwerp', 'Antwerpen'], ianaSaatDilimi: 'Europe/Brussels'),
+  SehirKoordinat('Gent', 'Belçika', 51.0543, 3.7174, takmaAdlar: ['Ghent', 'Gand'], ianaSaatDilimi: 'Europe/Brussels'),
+  SehirKoordinat('Liège', 'Belçika', 50.6326, 5.5797, takmaAdlar: ['Liege', 'Lüttich', 'Luik'], ianaSaatDilimi: 'Europe/Brussels'),
+  // Suudi Arabistan (5 Büyük Şehir)
+  SehirKoordinat('Mekke', 'Suudi Arabistan', 21.4225, 39.8262, takmaAdlar: ['Mekke-i Mükerreme', 'Mecca', 'Makkah'], ianaSaatDilimi: 'Asia/Riyadh'),
+  SehirKoordinat('Medine', 'Suudi Arabistan', 24.4672, 39.6112, takmaAdlar: ['Medine-i Münevvere', 'Medina', 'Madinah'], ianaSaatDilimi: 'Asia/Riyadh'),
+  SehirKoordinat('Riyad', 'Suudi Arabistan', 24.7136, 46.6753, takmaAdlar: ['Riyadh'], ianaSaatDilimi: 'Asia/Riyadh'),
+  SehirKoordinat('Cidde', 'Suudi Arabistan', 21.4858, 39.1925, takmaAdlar: ['Jeddah', 'Jiddah'], ianaSaatDilimi: 'Asia/Riyadh'),
+  SehirKoordinat('Dammam', 'Suudi Arabistan', 26.4207, 50.0888, takmaAdlar: ['Ed-Dammam'], ianaSaatDilimi: 'Asia/Riyadh'),
+  // Diğer Seçkin İslam ve Dünya Merkezleri
+  SehirKoordinat('Kudüs (Mescid-i Aksâ)', 'Filistin', 31.7767, 35.2345, takmaAdlar: ['Kudüs', 'Jerusalem']),
+  SehirKoordinat('Lefkoşa', 'KKTC', 35.1856, 33.3823, takmaAdlar: ['Nicosia']),
+  SehirKoordinat('Bakü', 'Azerbaycan', 40.4093, 49.8671, takmaAdlar: ['Baku']),
+  SehirKoordinat('Saraybosna', 'Bosna-Hersek', 43.8563, 18.4131, takmaAdlar: ['Sarajevo']),
+  SehirKoordinat('Kahire', 'Mısır', 30.0444, 31.2357, takmaAdlar: ['Cairo']),
+  SehirKoordinat('Londra', 'İngiltere', 51.5074, -0.1278, takmaAdlar: ['London']),
   SehirKoordinat('New York', 'ABD', 40.7128, -74.0060),
 ];
 
@@ -1490,6 +1712,7 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
   final TextEditingController _aramaCtrl = TextEditingController();
   String _filtre = '';
   IlVeri? _seciliIl; // Kademeli seçimde kullanıcı önce İli seçer, ardından o ilin ilçeleri listelenir
+  bool _yurtDisiSekme = false; // false: Türkiye (81 İl), true: Avrupa & Suudi Arabistan
 
   @override
   void dispose() {
@@ -1506,7 +1729,10 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
         .replaceAll('ü', 'u')
         .replaceAll('ş', 's')
         .replaceAll('ö', 'o')
-        .replaceAll('ç', 'c');
+        .replaceAll('ç', 'c')
+        .replaceAll('è', 'e')
+        .replaceAll('é', 'e')
+        .replaceAll('â', 'a');
   }
 
   @override
@@ -1601,7 +1827,7 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
             decoration: InputDecoration(
               hintText: _seciliIl != null
                   ? '${_seciliIl!.ad} ilçelerinde ara (Örn: ${_seciliIl!.ilceler.first.ad})...'
-                  : '81 İl veya 973 İlçe ara (Örn: İstanbul, Kadıköy, Selçuklu)...',
+                  : 'Şehir / ilçe ara (İstanbul, Berlin, Paris, Viyana, Mekke...)...',
               hintStyle: TextStyle(color: widget.ikincilYazi, fontSize: 12),
               prefixIcon: Icon(Icons.search_rounded, color: widget.vurguAltin, size: 20),
               suffixIcon: _filtre.isNotEmpty
@@ -1676,13 +1902,60 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
                 ],
               ),
             )
-          else
+          else ...[
+            if (q.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ChoiceChip(
+                        selected: !_yurtDisiSekme,
+                        onSelected: (_) => setState(() => _yurtDisiSekme = false),
+                        label: const Center(
+                          child: Text(
+                            'Türkiye (81 İl)',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        selectedColor: widget.vurguAltin,
+                        backgroundColor: widget.kartRengi,
+                        labelStyle: TextStyle(
+                          color: !_yurtDisiSekme ? widget.arkaPlan : widget.yaziRengi,
+                        ),
+                        side: BorderSide(color: widget.vurguAltin.withValues(alpha: 0.4)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ChoiceChip(
+                        selected: _yurtDisiSekme,
+                        onSelected: (_) => setState(() => _yurtDisiSekme = true),
+                        label: const Center(
+                          child: Text(
+                            'Avrupa & S. Arabistan',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        selectedColor: widget.vurguAltin,
+                        backgroundColor: widget.kartRengi,
+                        labelStyle: TextStyle(
+                          color: _yurtDisiSekme ? widget.arkaPlan : widget.yaziRengi,
+                        ),
+                        side: BorderSide(color: widget.vurguAltin.withValues(alpha: 0.4)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.only(bottom: 6, left: 4),
               child: Text(
                 q.isEmpty
-                    ? '1. Adım: Önce İli seçin, ardından o ilin ilçesini seçin (81 İl • 973 İlçe):'
-                    : 'Arama Sonuçları (İl ve İlçeler):',
+                    ? (_yurtDisiSekme
+                        ? 'Almanya, Fransa, Avusturya, Hollanda, Belçika ve Suudi Arabistan ana şehirleri (Diyanet):'
+                        : '1. Adım: Önce İli seçin, ardından o ilin ilçesini seçin (81 İl • 973 İlçe):')
+                    : 'Arama Sonuçları (Türkiye, Avrupa & Suudi Arabistan):',
                 style: TextStyle(
                   color: widget.vurguAltin,
                   fontSize: 11.5,
@@ -1690,12 +1963,15 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
                 ),
               ),
             ),
+          ],
 
           // Liste Alanı
           Expanded(
             child: _seciliIl != null
                 ? _ilceListesiOlustur(_seciliIl!, q)
-                : (q.isNotEmpty ? _dogrudanIlVeIlceAramaListesi(q) : _seksenBirIlListesi()),
+                : (q.isNotEmpty
+                    ? _dogrudanIlVeIlceAramaListesi(q)
+                    : (_yurtDisiSekme ? _avrupaVeSuudiSehirListesi() : _seksenBirIlListesi())),
           ),
         ],
       ),
@@ -1854,8 +2130,89 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
     );
   }
 
-  /// Kullanıcı arama kutusuna doğrudan il veya ilçe yazdığında 973 ilçenin tamamında anında filtreleme yapar
+  /// Avrupa (Almanya, Fransa, Avusturya, Hollanda, Belçika) ve Suudi Arabistan Ana Şehirleri
+  Widget _avrupaVeSuudiSehirListesi() {
+    const ulkeSirasi = [
+      'Almanya',
+      'Fransa',
+      'Avusturya',
+      'Hollanda',
+      'Belçika',
+      'Suudi Arabistan',
+    ];
+    final yurtDisi = kTurkiye81IlVeDunyaSehirleri
+        .where((s) => ulkeSirasi.contains(s.ulke))
+        .toList();
+
+    return ListView(
+      children: [
+        for (final ulke in ulkeSirasi) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
+            child: Text(
+              ulke,
+              style: TextStyle(
+                color: widget.vurguAltin,
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+              ),
+            ),
+          ),
+          ...yurtDisi.where((s) => s.ulke == ulke).map((s) {
+            final kible = NamazVeKonumServisi.kibleAcisiHesapla(s.enlem, s.boylam);
+            return Card(
+              color: widget.kartRengi,
+              margin: const EdgeInsets.only(bottom: 6),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: widget.vurguAltin.withValues(alpha: 0.22)),
+              ),
+              child: ListTile(
+                dense: true,
+                onTap: () {
+                  Navigator.pop(context);
+                  widget.onSehirSecildi(s.gorunenAd);
+                },
+                leading: Icon(Icons.public_rounded, color: widget.vurguAltin, size: 19),
+                title: Text(
+                  s.ad,
+                  style: TextStyle(
+                    color: widget.yaziRengi,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13.5,
+                  ),
+                ),
+                subtitle: Text(
+                  '${s.ulke} • Diyanet Takvimi',
+                  style: TextStyle(color: widget.ikincilYazi, fontSize: 11),
+                ),
+                trailing: Text(
+                  'Kıble ${kible.toStringAsFixed(1)}°',
+                  style: TextStyle(
+                    color: widget.vurguAltin,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
+      ],
+    );
+  }
+
+  /// Kullanıcı arama kutusuna doğrudan il, ilçe veya Avrupa/Suudi Arabistan şehri yazdığında anında filtreleme yapar
   Widget _dogrudanIlVeIlceAramaListesi(String q) {
+    final eslesenYurtDisi = <SehirKoordinat>[];
+    for (final s in kTurkiye81IlVeDunyaSehirleri) {
+      if (s.ulke == 'Türkiye') continue;
+      final takmaEsles = s.takmaAdlar.any((t) => _norm(t).contains(q));
+      if (_norm(s.ad).contains(q) || _norm(s.ulke).contains(q) || takmaEsles) {
+        eslesenYurtDisi.add(s);
+      }
+    }
+
     final eslesenIller = <IlVeri>[];
     final eslesenIlceler = <(IlVeri, IlceVeri)>[];
 
@@ -1872,6 +2229,41 @@ class _KonumVeSehirSeciciSheetState extends State<KonumVeSehirSeciciSheet> {
 
     return ListView(
       children: [
+        ...eslesenYurtDisi.map((s) {
+          final kible = NamazVeKonumServisi.kibleAcisiHesapla(s.enlem, s.boylam);
+          return Card(
+            color: widget.vurguAltin.withValues(alpha: 0.12),
+            margin: const EdgeInsets.only(bottom: 6),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: widget.vurguAltin.withValues(alpha: 0.5)),
+            ),
+            child: ListTile(
+              dense: true,
+              onTap: () {
+                Navigator.pop(context);
+                widget.onSehirSecildi(s.gorunenAd);
+              },
+              leading: Icon(Icons.public_rounded, color: widget.vurguAltin, size: 19),
+              title: Text(
+                s.gorunenAd,
+                style: TextStyle(color: widget.yaziRengi, fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                'Diyanet Takvimi',
+                style: TextStyle(color: widget.ikincilYazi, fontSize: 11),
+              ),
+              trailing: Text(
+                'Kıble ${kible.toStringAsFixed(1)}°',
+                style: TextStyle(
+                  color: widget.vurguAltin,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          );
+        }),
         ...eslesenIller.map((il) {
           return Card(
             color: widget.vurguAltin.withValues(alpha: 0.14),

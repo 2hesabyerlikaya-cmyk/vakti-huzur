@@ -16,6 +16,9 @@ class IoLocalStorage {
   bool _loaded = false;
   SharedPreferences? _prefs;
   File? _persistentFile;
+  Timer? _yazmaDebounceTimer;
+  bool _yaziliyor = false;
+  bool _tekrarYazGerekli = false;
 
   File get _fallbackFile => File('${Directory.systemTemp.path}/vakti_huzur_local_storage.json');
 
@@ -23,8 +26,8 @@ class IoLocalStorage {
     try {
       final dir = await getApplicationSupportDirectory();
       _persistentFile = File('${dir.path}/vakti_huzur_local_storage.json');
-      if (_persistentFile!.existsSync()) {
-        final raw = _persistentFile!.readAsStringSync();
+      if (await _persistentFile!.exists()) {
+        final raw = await _persistentFile!.readAsString();
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
         decoded.forEach((k, v) => _cache[k] = v.toString());
       }
@@ -43,8 +46,8 @@ class IoLocalStorage {
           }
         }
       }
-      // Mevcut önbelleği kalıcı dosyaya ve SharedPreferences'a senkronize et
-      _diskeKaydet();
+      // Mevcut önbelleği ana thread'i bloklamadan asenkron/toplu olarak diske kaydet
+      _diskeKaydetPlanla();
     } catch (_) {}
     _loaded = true;
   }
@@ -62,14 +65,38 @@ class IoLocalStorage {
     } catch (_) {}
   }
 
-  void _diskeKaydet() {
-    final jsonStr = jsonEncode(_cache);
+  /// Ardışık çoklu setItem çağrılarını (ör. 40+ widget anahtarı) tek bir asenkron disk yazımında birleştirir.
+  void _diskeKaydetPlanla() {
+    _yazmaDebounceTimer?.cancel();
+    _yazmaDebounceTimer = Timer(const Duration(milliseconds: 250), () {
+      _asenkronDiskeYaz();
+    });
+  }
+
+  Future<void> _asenkronDiskeYaz() async {
+    if (_yaziliyor) {
+      _tekrarYazGerekli = true;
+      return;
+    }
+    _yaziliyor = true;
     try {
-      _persistentFile?.writeAsStringSync(jsonStr);
-    } catch (_) {}
-    try {
-      _fallbackFile.writeAsStringSync(jsonStr);
-    } catch (_) {}
+      do {
+        _tekrarYazGerekli = false;
+        final snapshot = Map<String, String>.from(_cache);
+        final jsonStr = jsonEncode(snapshot);
+        try {
+          if (_persistentFile != null) {
+            await _persistentFile!.writeAsString(jsonStr, flush: false);
+          }
+        } catch (_) {}
+        try {
+          await _fallbackFile.writeAsString(jsonStr, flush: false);
+        } catch (_) {}
+      } while (_tekrarYazGerekli);
+    } catch (_) {
+    } finally {
+      _yaziliyor = false;
+    }
   }
 
   String? getItem(String key) {
@@ -83,16 +110,33 @@ class IoLocalStorage {
 
   void setItem(String key, String value) {
     _ensureLoaded();
+    if (_cache[key] == value) return;
     _cache[key] = value;
-    _prefs?.setString(key, value);
-    _diskeKaydet();
+    unawaited(_prefs?.setString(key, value).catchError((_) => false));
+    _diskeKaydetPlanla();
+  }
+
+  void setItems(Map<String, String> items) {
+    _ensureLoaded();
+    bool degisti = false;
+    items.forEach((k, v) {
+      if (_cache[k] != v) {
+        _cache[k] = v;
+        degisti = true;
+        unawaited(_prefs?.setString(k, v).catchError((_) => false));
+      }
+    });
+    if (degisti) {
+      _diskeKaydetPlanla();
+    }
   }
 
   void removeItem(String key) {
     _ensureLoaded();
+    if (!_cache.containsKey(key)) return;
     _cache.remove(key);
-    _prefs?.remove(key);
-    _diskeKaydet();
+    unawaited(_prefs?.remove(key).catchError((_) => false));
+    _diskeKaydetPlanla();
   }
 }
 

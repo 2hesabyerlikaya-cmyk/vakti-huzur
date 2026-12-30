@@ -23,7 +23,7 @@ class VaktiBeraatWidgetAlarmReceiver : BroadcastReceiver() {
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_DATE_CHANGED -> {
-                VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(context)
+                VaktiBeraatWidgetHelper.tumWidgetlariAsenkronGuncelle(context, zorla = true)
             }
         }
     }

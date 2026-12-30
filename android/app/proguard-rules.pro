@@ -22,25 +22,40 @@
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
 
-# 3. Uygulama Ana Sınıfı, Widget BroadcastReceiver ve WorkManager Sınıflarını Koru
--keep class com.berat.vaktiberaat.MainActivity { *; }
--keep class com.berat.vaktiberaat.*WidgetProvider { *; }
--keep class com.berat.vaktiberaat.*Receiver { *; }
--keep class com.berat.vaktiberaat.*Worker { *; }
--keep class com.berat.vaktiberaat.VaktiBeraatWidgetHelper { *; }
+# 3. Uygulama Ana Sınıfı, Veri Modelleri, Widget Provider, BroadcastReceiver ve WorkManager Sınıflarını Koru
+-keep class com.berat.vaktiberaat.** { *; }
 -keep class es.antonborri.home_widget.** { *; }
+-keep class com.baseflow.geolocator.** { *; }
 
-# 4. Bildirim Alıcılarını (flutter_local_notifications & GSON) Koru
+# 4. AndroidX WorkManager (VaktiBeraatWidgetWorker & Reflection) Koruması
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.work.Worker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
+# 5. Bildirim Alıcıları (flutter_local_notifications) & Gson / TypeToken Koruması
 -keep class com.dexterous.** { *; }
 -keep class androidx.core.app.** { *; }
 -keep class androidx.media.** { *; }
--keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, Exceptions
+-keep class com.google.gson.** { *; }
+-keep class * extends com.google.gson.reflect.TypeToken
+-keep public class * implements com.google.gson.TypeAdapter
+-keep public class * implements com.google.gson.TypeAdapterFactory
+-keep public class * implements com.google.gson.JsonSerializer
+-keep public class * implements com.google.gson.JsonDeserializer
+-keepclassmembers,allowobfuscation class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
 -keepclassmembers class * {
     @androidx.annotation.Keep <fields>;
     @androidx.annotation.Keep <methods>;
 }
 
-# 5. Google Mobile Ads (AdMob) & Flutter Play Core Deferred Components Uyarılarını Bastır
+# 6. Google Mobile Ads (AdMob) & Flutter Play Core Deferred Components Uyarılarını Bastır
 -keep class com.google.android.gms.ads.** { *; }
 -dontwarn com.google.android.play.core.**
 -dontwarn com.google.errorprone.annotations.**

@@ -9,6 +9,7 @@ import 'web_shim_io.dart' if (dart.library.js_interop) 'package:web/web.dart' as
 import 'translations_and_logo.dart';
 import 'quiz_soru_havuzu.dart';
 import 'quiz_ceviri_de_fr.dart';
+import 'ilim_yolculugu_oyun.dart';
 
 // ============================================================================
 // GÜNLÜK İSLAMİ QUİZ MODELİ VE SORU HAVUZU
@@ -446,6 +447,7 @@ class GunlukQuizServisi {
   static Future<void> baslat() async {
     try {
       _prefs ??= await SharedPreferences.getInstance();
+      await IlimYolculuguServisi.baslat();
       // Eğer SharedPreferences içinde solved_question_ids varsa localStorage önbelleğine de yansıt
       final spList = _prefs!.getStringList(solvedQuestionIdsKey);
       if (spList != null && spList.isNotEmpty) {
@@ -650,6 +652,7 @@ class GunlukIslamiQuizSekmesi extends StatefulWidget {
 }
 
 class _GunlukIslamiQuizSekmesiState extends State<GunlukIslamiQuizSekmesi> {
+  int _ustAltSekme = 0; // 0: Quiz, 1: Oyun
   late List<QuizSoruModel> _sorular;
   int _aktifSoruIndex = 0;
   final List<int?> _secilenCevaplar = [null, null, null, null, null];
@@ -786,14 +789,23 @@ class _GunlukIslamiQuizSekmesiState extends State<GunlukIslamiQuizSekmesi> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    Ceviri.sec(
-                      dil,
-                      tr: 'Günlük İslami Quiz',
-                      en: 'Daily Islamic Quiz',
-                      de: 'Tägliches Islam-Quiz',
-                      fr: 'Quiz Islamique Quotidien',
-                      ar: 'المسابقة الإسلامية اليومية',
-                    ),
+                    _ustAltSekme == 0
+                        ? Ceviri.sec(
+                            dil,
+                            tr: 'Günlük İslami Quiz',
+                            en: 'Daily Islamic Quiz',
+                            de: 'Tägliches Islam-Quiz',
+                            fr: 'Quiz Islamique Quotidien',
+                            ar: 'المسابقة الإسلامية اليومية',
+                          )
+                        : Ceviri.sec(
+                            dil,
+                            tr: 'İlim Oyunları & Yolculuk',
+                            en: 'Islamic Games & Journey',
+                            de: 'Islamische Spiele & Reise',
+                            fr: 'Jeux Islamiques & Parcours',
+                            ar: 'ألعاب المعرفة والرحلة',
+                          ),
                     style: TextStyle(
                       fontFamily: 'Lora',
                       fontSize: 16,
@@ -802,14 +814,23 @@ class _GunlukIslamiQuizSekmesiState extends State<GunlukIslamiQuizSekmesi> {
                     ),
                   ),
                   Text(
-                    Ceviri.sec(
-                      dil,
-                      tr: 'Her Gün Yeni 5 Soru ile İlim & Hikmet',
-                      en: '5 Questions Every Day',
-                      de: 'Jeden Tag 5 neue Fragen zu Wissen & Weisheit',
-                      fr: '5 nouvelles questions chaque jour',
-                      ar: '٥ أسئلة يومياً لزيادة المعرفة',
-                    ),
+                    _ustAltSekme == 0
+                        ? Ceviri.sec(
+                            dil,
+                            tr: 'Her Gün Yeni 5 Soru ile İlim & Hikmet',
+                            en: '5 Questions Every Day',
+                            de: 'Jeden Tag 5 neue Fragen zu Wissen & Weisheit',
+                            fr: '5 nouvelles questions chaque jour',
+                            ar: '٥ أسئلة يومياً لزيادة المعرفة',
+                          )
+                        : Ceviri.sec(
+                            dil,
+                            tr: 'Günlük Seri, Rütbe Sistemi ve Mini Oyunlar',
+                            en: 'Daily Streak, Rank System & Mini Games',
+                            de: 'Tages-Serie, Ränge & Mini-Spiele',
+                            fr: 'Série quotidienne, Rangs & Mini-Jeux',
+                            ar: 'السلسلة اليومية والرتب والألعاب المصغرة',
+                          ),
                     style: TextStyle(
                       fontSize: 11,
                       color: tema.vurguAltin.withValues(alpha: 0.9),
@@ -821,7 +842,114 @@ class _GunlukIslamiQuizSekmesiState extends State<GunlukIslamiQuizSekmesi> {
           ],
         ),
       ),
-      body: _tamamlandi ? _skorVeYarinEkrani(tema, dil) : _soruCozumEkrani(tema, dil),
+      body: Column(
+        children: [
+          // ÜST 2'Lİ GEÇİŞ: SOL "Quiz" | SAĞ "Oyun"
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: tema.kartRengi,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: tema.vurguAltin.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => setState(() => _ustAltSekme = 0),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                        decoration: BoxDecoration(
+                          color: _ustAltSekme == 0 ? tema.vurguAltin : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.quiz_rounded,
+                              size: 16,
+                              color: _ustAltSekme == 0 ? tema.arkaPlan : tema.ikincilYazi,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              Ceviri.sec(
+                                dil,
+                                tr: 'Quiz',
+                                en: 'Quiz',
+                                de: 'Quiz',
+                                fr: 'Quiz',
+                                ar: 'المسابقة',
+                              ),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: _ustAltSekme == 0 ? tema.arkaPlan : tema.yaziRengi,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => setState(() => _ustAltSekme = 1),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                        decoration: BoxDecoration(
+                          color: _ustAltSekme == 1 ? tema.vurguAltin : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.sports_esports_rounded,
+                              size: 16,
+                              color: _ustAltSekme == 1 ? tema.arkaPlan : tema.ikincilYazi,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              Ceviri.sec(
+                                dil,
+                                tr: 'Oyun',
+                                en: 'Games',
+                                de: 'Spiel',
+                                fr: 'Jeu',
+                                ar: 'ألعاب',
+                              ),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: _ustAltSekme == 1 ? tema.arkaPlan : tema.yaziRengi,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: _ustAltSekme == 0
+                ? (_tamamlandi ? _skorVeYarinEkrani(tema, dil) : _soruCozumEkrani(tema, dil))
+                : OyunAlaniSekmesi(tema: tema, dil: dil),
+          ),
+        ],
+      ),
     );
   }
 

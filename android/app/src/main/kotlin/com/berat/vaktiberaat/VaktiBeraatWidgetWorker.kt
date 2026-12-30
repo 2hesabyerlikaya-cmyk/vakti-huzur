@@ -22,9 +22,9 @@ class VaktiBeraatWidgetWorker(
 
     override fun doWork(): Result {
         return try {
-            VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(applicationContext)
+            VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(applicationContext, zorla = true)
             Result.success()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             Result.retry()
         }
     }
@@ -49,9 +49,9 @@ class VaktiBeraatWidgetWorker(
                     periodicReq
                 )
 
-                // 2. Tam sıradaki vakit girişinde (+2 sn) tek seferlik WorkManager yenilemesi
+                // 2. Tam sıradaki vakit girişinde (+2 sn) tek seferlik WorkManager yenilemesi (en az 60 sn güvenli taban)
                 val simdiMs = System.currentTimeMillis()
-                val vakitGecikmeMs = (hedefVakitMs + 2000L - simdiMs).coerceAtLeast(10_000L)
+                val vakitGecikmeMs = (hedefVakitMs + 2000L - simdiMs).coerceAtLeast(60_000L)
                 val transitionReq = OneTimeWorkRequestBuilder<VaktiBeraatWidgetWorker>()
                     .setInitialDelay(vakitGecikmeMs, TimeUnit.MILLISECONDS)
                     .build()
@@ -63,7 +63,7 @@ class VaktiBeraatWidgetWorker(
 
                 // 3. Gece 00:01:00 gün değişiminde tek seferlik WorkManager yenilemesi
                 val geceYarisiGecikmeMs =
-                    (VaktiBeraatWidgetHelper.geceYarisiMs() - simdiMs).coerceAtLeast(30_000L)
+                    (VaktiBeraatWidgetHelper.geceYarisiMs() - simdiMs).coerceAtLeast(60_000L)
                 val midnightReq = OneTimeWorkRequestBuilder<VaktiBeraatWidgetWorker>()
                     .setInitialDelay(geceYarisiGecikmeMs, TimeUnit.MILLISECONDS)
                     .build()
@@ -72,7 +72,7 @@ class VaktiBeraatWidgetWorker(
                     ExistingWorkPolicy.REPLACE,
                     midnightReq
                 )
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }

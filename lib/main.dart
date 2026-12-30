@@ -25,20 +25,26 @@ void main() async {
     debugPrint = (String? message, {int? wrapWidth}) {};
   }
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (FlutterErrorDetails details) {
+    if (!kReleaseMode) {
+      FlutterError.presentError(details);
+    }
+  };
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    return true;
+  };
   try {
     await (web.window.localStorage as dynamic).initPersistentStorage();
   } catch (_) {}
   try {
     await GunlukQuizServisi.baslat();
   } catch (_) {}
-  try {
-    await reklamServisiniBaslat();
-    InterstitialReklamYoneticisi.oncedenYukle();
-  } catch (_) {}
-  try {
-    await BildirimAyarlariServisi.baslatVeIzinIste();
-    await BildirimAyarlariServisi.gunlukBildirimleriZamanla();
-  } catch (_) {}
+  // Reklam başlatmasını UI çizimini bloklamadan arka planda güvenli biçimde tetikle
+  unawaited(
+    reklamServisiniBaslat().then((_) {
+      InterstitialReklamYoneticisi.oncedenYukle();
+    }).catchError((_) {}),
+  );
   runApp(const IslamiUygulamaApp());
 }
 
@@ -506,13 +512,22 @@ class _AnaIskeletEkraniState extends State<AnaIskeletEkrani> {
     _karisikHadisIndeksleri =
         List<int>.generate(kSahihHadisHavuzu.length, (i) => i)..shuffle(_rng);
     _baslangicReelsOlustur();
-    // Android 13+ ve iOS sistem bildirim izni penceresini ilk kare çizildikten sonra tetikle
+    // Android 13/14/15 ve iOS sistem bildirim izni ile planlamayı açılış karesinden sonra ardışık (sıralı) başlat
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      BildirimAyarlariServisi.baslatVeIzinIste();
-      BildirimAyarlariServisi.gunlukBildirimleriZamanla(
+      unawaited(_baslangicServisleriniSiraliBaslat());
+    });
+  }
+
+  Future<void> _baslangicServisleriniSiraliBaslat() async {
+    try {
+      await Future.delayed(const Duration(milliseconds: 700));
+      if (!mounted) return;
+      await BildirimAyarlariServisi.baslatVeIzinIste();
+      if (!mounted) return;
+      await BildirimAyarlariServisi.gunlukBildirimleriZamanla(
         dil: widget.dilNotifier.value,
       );
-    });
+    } catch (_) {}
   }
 
   int _sonrakiKarisikHadisIndex() {
@@ -540,36 +555,39 @@ class _AnaIskeletEkraniState extends State<AnaIskeletEkrani> {
     if (_yeniKartYukleniyor) return;
     _yeniKartYukleniyor = true;
 
-    for (int i = 0; i < adet; i++) {
-      final sira = _rastgeleArkaPlanOffset + (_ureticiSayac++);
-      // 1 ile 6236 arasında tamamen rastgele Kur'an-ı Kerim ayeti çek
-      final int hedefAyetNo = _rng.nextInt(6236) + 1;
+    try {
+      for (int i = 0; i < adet; i++) {
+        final sira = _rastgeleArkaPlanOffset + (_ureticiSayac++);
+        // 1 ile 6236 arasında tamamen rastgele Kur'an-ı Kerim ayeti çek
+        final int hedefAyetNo = _rng.nextInt(6236) + 1;
 
-      final canliAyetKart =
-          await KuranApiServisi.canliAyetReelsKartiGetir(hedefAyetNo, sira);
-      if (mounted) {
-        setState(() {
-          if (canliAyetKart != null) {
-            if (ilkAcilisMi && i == 0 && _rng.nextBool()) {
-              // İlk açılışta %50 ihtimalle en başa (0. indekse) rastgele Kur'an ayetini koy
-              _sonsuzReelsListesi.insert(0, canliAyetKart);
-            } else {
-              _sonsuzReelsListesi.add(canliAyetKart);
+        final canliAyetKart =
+            await KuranApiServisi.canliAyetReelsKartiGetir(hedefAyetNo, sira);
+        if (mounted) {
+          setState(() {
+            if (canliAyetKart != null) {
+              if (ilkAcilisMi && i == 0 && _rng.nextBool()) {
+                // İlk açılışta %50 ihtimalle en başa (0. indekse) rastgele Kur'an ayetini koy
+                _sonsuzReelsListesi.insert(0, canliAyetKart);
+              } else {
+                _sonsuzReelsListesi.add(canliAyetKart);
+              }
             }
-          }
-          // Yanına karıştırılmış havuzdan 1 adet rastgele Sahih Hadis ekle
-          final hadisStilSira = _rastgeleArkaPlanOffset + (_ureticiSayac++);
-          _sonsuzReelsListesi.add(
-            KuranApiServisi.sahihHadisReelsKartiOlustur(
-              _sonrakiKarisikHadisIndex(),
-              hadisStilSira,
-            ),
-          );
-        });
+            // Yanına karıştırılmış havuzdan 1 adet rastgele Sahih Hadis ekle
+            final hadisStilSira = _rastgeleArkaPlanOffset + (_ureticiSayac++);
+            _sonsuzReelsListesi.add(
+              KuranApiServisi.sahihHadisReelsKartiOlustur(
+                _sonrakiKarisikHadisIndex(),
+                hadisStilSira,
+              ),
+            );
+          });
+        }
       }
+    } catch (_) {
+    } finally {
+      _yeniKartYukleniyor = false;
     }
-
-    _yeniKartYukleniyor = false;
   }
 
   void _drawerAc() => _scaffoldKey.currentState?.openDrawer();
@@ -2720,8 +2738,12 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
     if (kayitliVakit != null) {
       _vakitModel = kayitliVakit;
     }
-    _sehirVakitleriniYukle(_vakitModel.konumAdi);
     _sayaciBaslat();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(_sehirVakitleriniYukle(_vakitModel.konumAdi));
+      }
+    });
   }
 
   void _sayaciBaslat() {
@@ -2775,20 +2797,28 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
   }
 
   Future<void> _sehirVakitleriniYukle(String sehirSorgu) async {
-    setState(() => _konumYukleniyor = true);
-    final yeniModel = await NamazVeKonumServisi.sehirAramasiIleVakitleriGetir(sehirSorgu);
     if (mounted) {
-      final now = DateTime.now();
-      setState(() {
-        _vakitModel = yeniModel;
-        _simdi = now;
-        _sonYuklenenGun = now.day;
-        _sonYuklenenAy = now.month;
-        _sonYuklenenYil = now.year;
-        _konumYukleniyor = false;
-      });
-      _sonAktifVakitKey = _sonrakiVaktiHesapla(refZaman: now)['key'] as String;
-      _widgetOtomatikSenkronizeEt();
+      setState(() => _konumYukleniyor = true);
+    }
+    try {
+      final yeniModel = await NamazVeKonumServisi.sehirAramasiIleVakitleriGetir(sehirSorgu);
+      if (mounted) {
+        final now = DateTime.now();
+        setState(() {
+          _vakitModel = yeniModel;
+          _simdi = now;
+          _sonYuklenenGun = now.day;
+          _sonYuklenenAy = now.month;
+          _sonYuklenenYil = now.year;
+          _konumYukleniyor = false;
+        });
+        _sonAktifVakitKey = _sonrakiVaktiHesapla(refZaman: now)['key'] as String;
+        _widgetOtomatikSenkronizeEt();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _konumYukleniyor = false);
+      }
     }
   }
 
@@ -2814,24 +2844,32 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
   }
 
   Future<void> _gpsKonumunuBulVeYukle() async {
-    setState(() => _konumYukleniyor = true);
-    final yeniModel = await NamazVeKonumServisi.gpsKonumundanVakitleriGetir();
     if (mounted) {
-      setState(() {
-        _vakitModel = yeniModel;
-        _konumYukleniyor = false;
-      });
-      _widgetOtomatikSenkronizeEt();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: widget.tema.kartRengi,
-          behavior: SnackBarBehavior.floating,
-          content: Text(
-            '📍 ${yeniModel.konumAdi} — Resmi Diyanet namaz vakitleri ve Kıble açısı (${yeniModel.kibleAcisiDerece.toStringAsFixed(1)}°) güncellendi.',
-            style: TextStyle(color: widget.tema.yaziRengi, fontSize: 12.5),
+      setState(() => _konumYukleniyor = true);
+    }
+    try {
+      final yeniModel = await NamazVeKonumServisi.gpsKonumundanVakitleriGetir();
+      if (mounted) {
+        setState(() {
+          _vakitModel = yeniModel;
+          _konumYukleniyor = false;
+        });
+        _widgetOtomatikSenkronizeEt();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: widget.tema.kartRengi,
+            behavior: SnackBarBehavior.floating,
+            content: Text(
+              '📍 ${yeniModel.konumAdi} — Resmi Diyanet namaz vakitleri ve Kıble açısı (${yeniModel.kibleAcisiDerece.toStringAsFixed(1)}°) güncellendi.',
+              style: TextStyle(color: widget.tema.yaziRengi, fontSize: 12.5),
+            ),
           ),
-        ),
-      );
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _konumYukleniyor = false);
+      }
     }
   }
 
@@ -3065,8 +3103,8 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
                       );
                       final ustEtiket = Ceviri.sec(
                         dil,
-                        tr: 'SON OKUDUĞUN YERE DÖN (KUR’AN AYRACI)',
-                        en: 'CONTINUE READING QUR’AN (BOOKMARK)',
+                        tr: 'KALDIĞIN YER • KUR’AN AYRACI',
+                        en: 'WHERE YOU LEFT OFF • QUR’AN BOOKMARK',
                         de: 'WEITERLESEN IM KORAN (LESEZEICHEN)',
                         fr: 'REPRENDRE LA LECTURE DU CORAN (MARQUE-PAGE)',
                         ar: 'متابعة القراءة من الفاصلة المرجعية',
@@ -3379,6 +3417,18 @@ class _AnaSayfaSekmesiState extends State<AnaSayfaSekmesi> with WidgetsBindingOb
 
                   // KAZA NAMAZI TAKİP ÇETELESİ KARTI (6 VAKİT + TOPLU SAYI GİRİŞİ)
                   KazaNamaziTakipKarti(
+                    arkaPlan: tema.arkaPlan,
+                    kartRengi: tema.kartRengi,
+                    vurguAltin: tema.vurguAltin,
+                    yumusakAltin: tema.yumusakAltin,
+                    yaziRengi: tema.yaziRengi,
+                    ikincilYazi: tema.ikincilYazi,
+                    dil: dil,
+                  ),
+                  const SizedBox(height: 16),
+
+                  // KİŞİSEL HATİM PLANLAYICI KARTI (604 SAYFA ANLIK HESAPLAMA)
+                  KisiselHatimPlanlayiciKarti(
                     arkaPlan: tema.arkaPlan,
                     kartRengi: tema.kartRengi,
                     vurguAltin: tema.vurguAltin,
@@ -4047,7 +4097,7 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
   // Sensör sağlık durumu ve alternatif modlar
   bool _sensorSorunuVar = false;
   String _sensorDurumKodu = 'checking';
-  _KibleBulucuModu _aktifMod = _KibleBulucuModu.pusula;
+  _KibleBulucuModu _aktifMod = _KibleBulucuModu.harita;
   bool _kullaniciModSecti = false;
 
   // Harita / Sokak Görünümü kontrolü
@@ -4321,6 +4371,53 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              // 0. TÜM TEMALARDA BELİRGİN KIRMIZI MANYETİK SENSÖR UYARI KUTUSU
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFB71C1C),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: const Color(0xFFFF8A80),
+                    width: 1.5,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFB71C1C).withValues(alpha: 0.32),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.warning_amber_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Telefonların manyetik sensörleri ortamdan etkilenip sapma yapabilir. En doğru kıble yönü için harita görünümünü kullanmanızı veya en yakın camiyi referans almanızı öneririz.',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          height: 1.4,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
               // 1. ÜST KONUM VE KIBLE ÖZET KARTI
               Container(
                 width: double.infinity,
@@ -4434,7 +4531,7 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
               ),
               const SizedBox(height: 12),
 
-              // 2. 3 MODLU SEÇİCİ (CANLI PUSULA | HARİTA / SOKAK | SABİT KADRAN)
+              // 2. 3 MODLU SEÇİCİ (1. HARİTA | 2. MANYETİK PUSULA | 3. SABİT KADRAN)
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
@@ -4449,16 +4546,16 @@ class _KibleBulucuEkraniState extends State<KibleBulucuEkrani> {
                 child: Row(
                   children: [
                     _modSeciciSekme(
-                      mod: _KibleBulucuModu.pusula,
-                      ikon: Icons.explore_rounded,
-                      etiket: Ceviri.sec(dil, tr: 'Pusula', en: 'Compass', de: 'Kompass', fr: 'Boussole'),
+                      mod: _KibleBulucuModu.harita,
+                      ikon: Icons.map_rounded,
+                      etiket: Ceviri.sec(dil, tr: 'Harita', en: 'Map', de: 'Karte', fr: 'Carte'),
                       tema: tema,
                       hizali: kibleyeHizalandi,
                     ),
                     _modSeciciSekme(
-                      mod: _KibleBulucuModu.harita,
-                      ikon: Icons.map_rounded,
-                      etiket: Ceviri.sec(dil, tr: 'Harita / Sokak', en: 'Map / Street', de: 'Karte / Straße', fr: 'Carte / Rue'),
+                      mod: _KibleBulucuModu.pusula,
+                      ikon: Icons.explore_rounded,
+                      etiket: Ceviri.sec(dil, tr: 'Manyetik Pusula', en: 'Magnetic Compass', de: 'Magnetkompass', fr: 'Boussole Magn.'),
                       tema: tema,
                       hizali: kibleyeHizalandi,
                     ),
@@ -6292,6 +6389,7 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
   late bool _mushafGorunumu;
   late Future<List<CanliAyetModel>> _ayetlerFuture;
   final ScrollController _listeScrollCtrl = ScrollController();
+  final Map<int, GlobalKey> _ayetKartAnahtarlari = {};
   int? _vurgulananAyetNo;
   bool _ilkKaydirmaYapildi = false;
 
@@ -6299,7 +6397,9 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
   void initState() {
     super.initState();
     _mushafGorunumu = widget.baslangicMushafModu;
-    _vurgulananAyetNo = widget.baslangicAyetNo;
+    final kayitli = KuranAyracServisi.ayracNotifier.value;
+    _vurgulananAyetNo = widget.baslangicAyetNo ??
+        (kayitli.sureNo == widget.sureMeta.no ? kayitli.ayetNo : null);
     _ayetlerFuture = KuranApiServisi.sureAyetleriniGetir(widget.sureMeta.no);
   }
 
@@ -6309,35 +6409,51 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
     super.dispose();
   }
 
-  void _ayracKaydetBildir(int ayetNo) {
+  void _ayracKaydetBildir(int ayetNo, {bool snackBarGoster = true}) {
     KuranAyracServisi.ayracKaydet(
       sureNo: widget.sureMeta.no,
       ayetNo: ayetNo,
       mushafModuMu: _mushafGorunumu,
     );
-    setState(() => _vurgulananAyetNo = ayetNo);
+    if (mounted) {
+      setState(() => _vurgulananAyetNo = ayetNo);
+    }
+    if (!snackBarGoster || !mounted) return;
     final dil = widget.dil;
     final mesaj = Ceviri.sec(
       dil,
-      tr: '🔖 Kur’an ayracı kaydedildi: ${widget.sureMeta.adTr} Suresi, $ayetNo. Ayet (Ana Sayfadan devam edebilirsiniz)',
-      en: '🔖 Bookmark saved: Surah ${widget.sureMeta.adEn}, Verse $ayetNo',
-      de: '🔖 Lesezeichen gespeichert: Sure ${widget.sureMeta.adEn}, Vers $ayetNo',
-      fr: '🔖 Marque-page enregistré : Sourate ${widget.sureMeta.adEn}, Verset $ayetNo',
-      ar: '🔖 تم حفظ الفاصلة: سورة ${widget.sureMeta.arapca}، الآية $ayetNo',
+      tr: 'Kaydedildi • ${widget.sureMeta.adTr} Suresi, $ayetNo. Ayet kaldığınız yer olarak işaretlendi.',
+      en: 'Saved • Surah ${widget.sureMeta.adEn}, Verse $ayetNo marked as your place.',
+      de: 'Gespeichert • Sure ${widget.sureMeta.adEn}, Vers $ayetNo als Lesezeichen gesetzt.',
+      fr: 'Enregistré • Sourate ${widget.sureMeta.adEn}, Verset $ayetNo enregistré.',
+      ar: 'تم الحفظ • سورة ${widget.sureMeta.arapca}، الآية $ayetNo',
     );
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: widget.tema.kartRengi,
-        behavior: SnackBarBehavior.floating,
-        content: Text(mesaj, style: TextStyle(color: widget.tema.yaziRengi, fontSize: 12.5)),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          backgroundColor: widget.tema.kartRengi,
+          behavior: SnackBarBehavior.floating,
+          content: Text(mesaj, style: TextStyle(color: widget.tema.yaziRengi, fontSize: 12.5)),
+        ),
+      );
   }
 
   void _ayeteKaydir(int ayetNo, int toplamAyet) {
     if (!_listeScrollCtrl.hasClients || _mushafGorunumu) return;
+    final anahtarCtx = _ayetKartAnahtarlari[ayetNo]?.currentContext;
+    if (anahtarCtx != null) {
+      Scrollable.ensureVisible(
+        anahtarCtx,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+        alignment: 0.12,
+      );
+      return;
+    }
     final hedefIdx = (ayetNo - 1).clamp(0, toplamAyet - 1);
-    final tahminiYukseklik = hedefIdx * 235.0;
+    final tahminiYukseklik = hedefIdx * 245.0;
     _listeScrollCtrl.animateTo(
       tahminiYukseklik.clamp(0.0, _listeScrollCtrl.position.maxScrollExtent),
       duration: const Duration(milliseconds: 450),
@@ -6347,7 +6463,34 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
 
   String _arapcaRakam(int sayi) {
     const rakamlar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return sayi.toString().split('').map((c) => rakamlar[int.parse(c)]).join();
+    return sayi.abs().toString().split('').map((c) => rakamlar[int.tryParse(c) ?? 0]).join();
+  }
+
+  TextStyle _kuranArapcaStili({
+    required bool bilgisayarHattiMi,
+    required Color renk,
+    required bool mushafMi,
+    Color? arkaPlan,
+  }) {
+    if (bilgisayarHattiMi) {
+      return TextStyle(
+        fontFamily: 'Scheherazade New',
+        fontSize: mushafMi ? 30 : 29,
+        height: mushafMi ? 2.15 : 1.95,
+        wordSpacing: 2.2,
+        color: renk,
+        backgroundColor: arkaPlan,
+        fontWeight: FontWeight.w500,
+      );
+    }
+    return TextStyle(
+      fontFamily: 'Amiri',
+      fontSize: mushafMi ? 28 : 27,
+      height: mushafMi ? 2.05 : 1.8,
+      color: renk,
+      backgroundColor: arkaPlan,
+      fontWeight: mushafMi ? FontWeight.w600 : FontWeight.bold,
+    );
   }
 
   @override
@@ -6367,10 +6510,10 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
           IconButton(
             tooltip: Ceviri.sec(
               dil,
-              tr: 'Bu Sureye Ayraç Koy',
-              en: 'Bookmark this Surah',
-              de: 'Lesezeichen für diese Sure',
-              fr: 'Mettre un marque-page sur cette sourate',
+              tr: 'Kaldığım Yeri Kaydet',
+              en: 'Bookmark this Verse',
+              de: 'Lesezeichen speichern',
+              fr: 'Enregistrer le marque-page',
               ar: 'حفظ علامة مرجعية',
             ),
             onPressed: () => _ayracKaydetBildir(_vurgulananAyetNo ?? 1),
@@ -6378,80 +6521,199 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
           ),
         ],
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
-                child: SegmentedButton<bool>(
-                  segments: [
-                    ButtonSegment<bool>(
-                      value: false,
-                      icon: const Icon(Icons.view_agenda_outlined, size: 18),
-                      label: Text(Ceviri.m(dil, 'mode_list')),
-                    ),
-                    ButtonSegment<bool>(
-                      value: true,
-                      icon: const Icon(Icons.menu_book_rounded, size: 18),
-                      label: Text(Ceviri.m(dil, 'mode_mushaf')),
-                    ),
-                  ],
-                  selected: {_mushafGorunumu},
-                  onSelectionChanged: (secim) => setState(() => _mushafGorunumu = secim.first),
-                ),
-              ),
-              Expanded(
-                child: FutureBuilder<List<CanliAyetModel>>(
-                  future: _ayetlerFuture,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.waiting) {
-                      return Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircularProgressIndicator(color: tema.vurguAltin),
-                            const SizedBox(height: 16),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 24),
-                              child: Text(
-                                Ceviri.m(dil, 'loading_surah'),
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: tema.ikincilYazi, fontSize: 13.5),
-                              ),
-                            ),
-                          ],
+      body: ValueListenableBuilder<bool>(
+        valueListenable: KuranHatTercihiServisi.bilgisayarHattiNotifier,
+        builder: (context, bilgisayarHattiMi, _) {
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                    child: SegmentedButton<bool>(
+                      segments: [
+                        ButtonSegment<bool>(
+                          value: false,
+                          icon: const Icon(Icons.view_agenda_outlined, size: 18),
+                          label: Text(Ceviri.m(dil, 'mode_list')),
                         ),
-                      );
-                    }
-                    final ayetler = snapshot.data ?? [];
-                    if (!_ilkKaydirmaYapildi &&
-                        widget.baslangicAyetNo != null &&
-                        widget.baslangicAyetNo! > 1 &&
-                        ayetler.isNotEmpty) {
-                      _ilkKaydirmaYapildi = true;
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        _ayeteKaydir(widget.baslangicAyetNo!, ayetler.length);
-                      });
-                    }
-                    return Column(
-                      children: [
-                        // TÜM SUREYİ SIRAYLA DİNLE (MİŞARİ RAŞİD EL-AFASİ MP3 OYNATICI ÇUBUĞU)
-                        _buildSureSesOynaticiCubugu(sure, ayetler, tema, dil),
-                        Expanded(
-                          child: _mushafGorunumu
-                              ? _buildArapcaMushafSayfasi(sure, ayetler, dil)
-                              : _buildMealliListeGorunumu(sure, ayetler, tema, dil),
+                        ButtonSegment<bool>(
+                          value: true,
+                          icon: const Icon(Icons.menu_book_rounded, size: 18),
+                          label: Text(Ceviri.m(dil, 'mode_mushaf')),
                         ),
                       ],
-                    );
-                  },
-                ),
+                      selected: {_mushafGorunumu},
+                      onSelectionChanged: (secim) => setState(() => _mushafGorunumu = secim.first),
+                    ),
+                  ),
+                  // KLASİK HAT / BİLGİSAYAR HATTI (KOLAY ARAPÇA) GEÇİŞ ANAHTARI
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: tema.kartRengi,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: tema.vurguAltin.withValues(alpha: 0.32)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => KuranHatTercihiServisi.hatTipiniKaydet(false),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                                decoration: BoxDecoration(
+                                  color: !bilgisayarHattiMi ? tema.vurguAltin : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.auto_stories_rounded,
+                                      size: 15,
+                                      color: !bilgisayarHattiMi ? tema.arkaPlan : tema.ikincilYazi,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        Ceviri.sec(
+                                          dil,
+                                          tr: 'Klasik Hat',
+                                          en: 'Classic Script',
+                                          de: 'Klassische Schrift',
+                                          fr: 'Calligraphie Classique',
+                                          ar: 'الخط الكلاسيكي',
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: !bilgisayarHattiMi ? tema.arkaPlan : tema.yaziRengi,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => KuranHatTercihiServisi.hatTipiniKaydet(true),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+                                decoration: BoxDecoration(
+                                  color: bilgisayarHattiMi ? tema.vurguAltin : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.text_fields_rounded,
+                                      size: 15,
+                                      color: bilgisayarHattiMi ? tema.arkaPlan : tema.ikincilYazi,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        Ceviri.sec(
+                                          dil,
+                                          tr: 'Bilgisayar Hattı',
+                                          en: 'Computer Font',
+                                          de: 'Klare Schrift',
+                                          fr: 'Police Claire',
+                                          ar: 'الخط الحاسوبي',
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: bilgisayarHattiMi ? tema.arkaPlan : tema.yaziRengi,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: FutureBuilder<List<CanliAyetModel>>(
+                      future: _ayetlerFuture,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState == ConnectionState.waiting) {
+                          return Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircularProgressIndicator(color: tema.vurguAltin),
+                                const SizedBox(height: 16),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                                  child: Text(
+                                    Ceviri.m(dil, 'loading_surah'),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: tema.ikincilYazi, fontSize: 13.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                        final ayetler = snapshot.data ?? [];
+                        if (!_ilkKaydirmaYapildi &&
+                            _vurgulananAyetNo != null &&
+                            _vurgulananAyetNo! > 1 &&
+                            ayetler.isNotEmpty) {
+                          _ilkKaydirmaYapildi = true;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            _ayeteKaydir(_vurgulananAyetNo!, ayetler.length);
+                          });
+                        }
+                        return Column(
+                          children: [
+                            // TÜM SUREYİ SIRAYLA / KALDIĞI AYETTEN DİNLE OYNATICI ÇUBUĞU
+                            _buildSureSesOynaticiCubugu(sure, ayetler, tema, dil),
+                            Expanded(
+                              child: _mushafGorunumu
+                                  ? _buildArapcaMushafSayfasi(
+                                      sure,
+                                      ayetler,
+                                      dil,
+                                      bilgisayarHattiMi: bilgisayarHattiMi,
+                                    )
+                                  : _buildMealliListeGorunumu(
+                                      sure,
+                                      ayetler,
+                                      tema,
+                                      dil,
+                                      bilgisayarHattiMi: bilgisayarHattiMi,
+                                    ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -6468,161 +6730,193 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
         return ValueListenableBuilder<int?>(
           valueListenable: KuranSesOynaticiServisi.aktifGlobalAyetNo,
           builder: (context, aktifGlobalNo, _) {
-            int? okunanAyetNo;
-            if (aktifGlobalNo != null) {
-              for (final a in ayetler) {
-                if (a.globalAyetNo == aktifGlobalNo) {
-                  okunanAyetNo = a.ayetNo;
-                  break;
+            return ValueListenableBuilder<KuranAyracModel>(
+              valueListenable: KuranAyracServisi.ayracNotifier,
+              builder: (context, kayitliAyrac, _) {
+                int? okunanAyetNo;
+                if (aktifGlobalNo != null) {
+                  for (final a in ayetler) {
+                    if (a.globalAyetNo == aktifGlobalNo) {
+                      okunanAyetNo = a.ayetNo;
+                      break;
+                    }
+                  }
                 }
-              }
-            }
-            final buSureOkunuyor = okunanAyetNo != null;
+                final buSureOkunuyor = okunanAyetNo != null;
+                final kayitliSureAyetNo = kayitliAyrac.sureNo == sure.no
+                    ? kayitliAyrac.ayetNo
+                    : _vurgulananAyetNo;
+                final devamEdilecekAyetNo = (kayitliSureAyetNo != null &&
+                        kayitliSureAyetNo >= 1 &&
+                        kayitliSureAyetNo <= ayetler.length)
+                    ? kayitliSureAyetNo
+                    : 1;
 
-            return Container(
-              margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              decoration: BoxDecoration(
-                color: tema.kartRengi,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: buSureOkunuyor && caliyor
-                      ? tema.vurguAltin
-                      : tema.vurguAltin.withValues(alpha: 0.35),
-                  width: buSureOkunuyor && caliyor ? 1.5 : 1.0,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    buSureOkunuyor && caliyor
-                        ? Icons.graphic_eq_rounded
-                        : Icons.headphones_rounded,
-                    color: tema.vurguAltin,
-                    size: 22,
+                return Container(
+                  margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: tema.kartRengi,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: buSureOkunuyor && caliyor
+                          ? tema.vurguAltin
+                          : tema.vurguAltin.withValues(alpha: 0.35),
+                      width: buSureOkunuyor && caliyor ? 1.5 : 1.0,
+                    ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ValueListenableBuilder<HafizModel>(
-                          valueListenable: KuranSesOynaticiServisi.seciliHafiz,
-                          builder: (context, hafiz, _) {
-                            return InkWell(
-                              onTap: () => _hafizSeciciSheetGoster(context, tema: tema, dil: dil),
-                              borderRadius: BorderRadius.circular(8),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                  child: Row(
+                    children: [
+                      Icon(
+                        buSureOkunuyor && caliyor
+                            ? Icons.graphic_eq_rounded
+                            : Icons.headphones_rounded,
+                        color: tema.vurguAltin,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ValueListenableBuilder<HafizModel>(
+                              valueListenable: KuranSesOynaticiServisi.seciliHafiz,
+                              builder: (context, hafiz, _) {
+                                return InkWell(
+                                  onTap: () => _hafizSeciciSheetGoster(context, tema: tema, dil: dil),
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Flexible(
-                                        child: Text(
-                                          dil == 'EN'
-                                              ? 'Reciter: ${hafiz.ad}'
-                                              : dil == 'AR'
-                                                  ? 'القارئ: ${hafiz.ad}'
-                                                  : 'Hafız: ${hafiz.ad}',
-                                          style: TextStyle(
-                                            color: tema.yaziRengi,
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 12.5,
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              dil == 'EN'
+                                                  ? 'Reciter: ${hafiz.ad}'
+                                                  : dil == 'AR'
+                                                      ? 'القارئ: ${hafiz.ad}'
+                                                      : 'Hafız: ${hafiz.ad}',
+                                              style: TextStyle(
+                                                color: tema.yaziRengi,
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12.5,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
                                           ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
+                                          const SizedBox(width: 4),
+                                          Icon(Icons.tune_rounded, size: 14, color: tema.vurguAltin),
+                                        ],
                                       ),
-                                      const SizedBox(width: 4),
-                                      Icon(Icons.tune_rounded, size: 14, color: tema.vurguAltin),
+                                      Text(
+                                        buSureOkunuyor
+                                            ? (dil == 'EN'
+                                                ? 'Now Reciting: Verse $okunanAyetNo / ${ayetler.length}'
+                                                : dil == 'AR'
+                                                    ? 'يُتلى الآن: الآية $okunanAyetNo من ${ayetler.length}'
+                                                    : 'Şu an okunan: $okunanAyetNo. Ayet / ${ayetler.length}')
+                                            : (devamEdilecekAyetNo > 1
+                                                ? (dil == 'EN'
+                                                    ? 'Resume from Verse $devamEdilecekAyetNo • Tap to change reciter'
+                                                    : dil == 'AR'
+                                                        ? 'المتابعة من الآية $devamEdilecekAyetNo • لتغيير القارئ'
+                                                        : 'Kaldığın yerden ($devamEdilecekAyetNo. Ayet) devam eder')
+                                                : (dil == 'EN'
+                                                    ? 'Sequential recitation • Tap to change reciter'
+                                                    : dil == 'AR'
+                                                        ? 'تلاوة متسلسلة • انقر لتغيير القارئ'
+                                                        : 'Sırayla okur • Hafızı değiştirmek için dokunun')),
+                                        style: TextStyle(color: tema.ikincilYazi, fontSize: 11),
+                                      ),
                                     ],
                                   ),
-                                  Text(
-                                    buSureOkunuyor
-                                        ? (dil == 'EN'
-                                            ? 'Now Reciting: Verse $okunanAyetNo / ${ayetler.length}'
-                                            : dil == 'AR'
-                                                ? 'يُتلى الآن: الآية $okunanAyetNo من ${ayetler.length}'
-                                                : 'Şu an okunan: $okunanAyetNo. Ayet / ${ayetler.length}')
-                                        : (dil == 'EN'
-                                            ? 'Sequential recitation • Tap to change reciter'
-                                            : dil == 'AR'
-                                                ? 'تلاوة متسلسلة • انقر لتغيير القارئ'
-                                                : 'Sırayla okur • Hafızı değiştirmek için dokunun'),
-                                    style: TextStyle(color: tema.ikincilYazi, fontSize: 11),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (buSureOkunuyor) ...[
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Önceki Ayet',
+                          onPressed: KuranSesOynaticiServisi.oncekiAyeteGec,
+                          icon: Icon(Icons.skip_previous_rounded, color: tema.vurguAltin, size: 22),
                         ),
                       ],
-                    ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tema.vurguAltin,
+                          foregroundColor: tema.arkaPlan,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: ayetler.isEmpty
+                            ? null
+                            : () {
+                                if (buSureOkunuyor && caliyor && aktifGlobalNo != null) {
+                                  KuranSesOynaticiServisi.tekAyetOynatDuraklat(
+                                    globalAyetNo: aktifGlobalNo,
+                                  );
+                                } else {
+                                  final baslangicAyet = okunanAyetNo ?? devamEdilecekAyetNo;
+                                  final baslangicIdx =
+                                      (baslangicAyet - 1).clamp(0, ayetler.length - 1);
+                                  KuranSesOynaticiServisi.sureSiraylaOynatBaslat(
+                                    ayetler: ayetler,
+                                    baslangicIndex: baslangicIdx,
+                                    onAyetDegisti: (yeniAyetNo) {
+                                      KuranAyracServisi.ayracKaydet(
+                                        sureNo: sure.no,
+                                        ayetNo: yeniAyetNo,
+                                        mushafModuMu: _mushafGorunumu,
+                                      );
+                                      if (mounted) {
+                                        setState(() => _vurgulananAyetNo = yeniAyetNo);
+                                        _ayeteKaydir(yeniAyetNo, ayetler.length);
+                                      }
+                                    },
+                                  );
+                                }
+                              },
+                        icon: Icon(
+                          buSureOkunuyor && caliyor
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          buSureOkunuyor && caliyor
+                              ? (dil == 'EN' ? 'Pause' : dil == 'AR' ? 'إيقاف' : 'Duraklat')
+                              : (devamEdilecekAyetNo > 1 && !buSureOkunuyor
+                                  ? (dil == 'EN'
+                                      ? 'Resume ($devamEdilecekAyetNo)'
+                                      : dil == 'AR'
+                                          ? 'متابعة ($devamEdilecekAyetNo)'
+                                          : '$devamEdilecekAyetNo. Ayetten')
+                                  : (dil == 'EN' ? 'Play All' : dil == 'AR' ? 'تشغيل' : 'Dinle')),
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        ),
+                      ),
+                      if (buSureOkunuyor) ...[
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Sonraki Ayet',
+                          onPressed: KuranSesOynaticiServisi.sonrakiAyeteGec,
+                          icon: Icon(Icons.skip_next_rounded, color: tema.vurguAltin, size: 22),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Durdur',
+                          onPressed: KuranSesOynaticiServisi.tamamenDurdur,
+                          icon: Icon(Icons.stop_circle_outlined, color: tema.ikincilYazi, size: 20),
+                        ),
+                      ],
+                    ],
                   ),
-                  if (buSureOkunuyor) ...[
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Önceki Ayet',
-                      onPressed: KuranSesOynaticiServisi.oncekiAyeteGec,
-                      icon: Icon(Icons.skip_previous_rounded, color: tema.vurguAltin, size: 22),
-                    ),
-                  ],
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: tema.vurguAltin,
-                      foregroundColor: tema.arkaPlan,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: () {
-                      if (buSureOkunuyor && caliyor && aktifGlobalNo != null) {
-                        KuranSesOynaticiServisi.tekAyetOynatDuraklat(
-                          globalAyetNo: aktifGlobalNo,
-                        );
-                      } else {
-                        final baslangicIdx = okunanAyetNo != null
-                            ? (okunanAyetNo - 1).clamp(0, ayetler.length - 1)
-                            : 0;
-                        KuranSesOynaticiServisi.sureSiraylaOynatBaslat(
-                          ayetler: ayetler,
-                          baslangicIndex: baslangicIdx,
-                          onAyetDegisti: (yeniAyetNo) {
-                            if (mounted) {
-                              setState(() => _vurgulananAyetNo = yeniAyetNo);
-                              _ayeteKaydir(yeniAyetNo, ayetler.length);
-                            }
-                          },
-                        );
-                      }
-                    },
-                    icon: Icon(
-                      buSureOkunuyor && caliyor
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
-                      buSureOkunuyor && caliyor
-                          ? (dil == 'EN' ? 'Pause' : dil == 'AR' ? 'إيقاف' : 'Duraklat')
-                          : (dil == 'EN' ? 'Play All' : dil == 'AR' ? 'تشغيل' : 'Dinle'),
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  if (buSureOkunuyor) ...[
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Sonraki Ayet',
-                      onPressed: KuranSesOynaticiServisi.sonrakiAyeteGec,
-                      icon: Icon(Icons.skip_next_rounded, color: tema.vurguAltin, size: 22),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Durdur',
-                      onPressed: KuranSesOynaticiServisi.tamamenDurdur,
-                      icon: Icon(Icons.stop_circle_outlined, color: tema.ikincilYazi, size: 20),
-                    ),
-                  ],
-                ],
-              ),
+                );
+              },
             );
           },
         );
@@ -6633,8 +6927,9 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
   Widget _buildArapcaMushafSayfasi(
     SureMeta sure,
     List<CanliAyetModel> ayetler,
-    String dil,
-  ) {
+    String dil, {
+    required bool bilgisayarHattiMi,
+  }) {
     const Color mushafKagit = Color(0xFFFBF5E6);
     const Color tezhipAltin = Color(0xFFB5892E);
     const Color tezhipZumrut = Color(0xFF144233);
@@ -6643,132 +6938,202 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
     return ValueListenableBuilder<int?>(
       valueListenable: KuranSesOynaticiServisi.aktifGlobalAyetNo,
       builder: (context, aktifGlobalNo, _) {
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(18),
-          child: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: mushafKagit,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: tezhipAltin, width: 3),
-            ),
-            child: Container(
+        return ValueListenableBuilder<KuranAyracModel>(
+          valueListenable: KuranAyracServisi.ayracNotifier,
+          builder: (context, kayitliAyrac, _) {
+            return SingleChildScrollView(
               padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                border: Border.all(color: tezhipZumrut, width: 1.5),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: tezhipZumrut,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: tezhipAltin, width: 2),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '${sure.yer} • ${ayetler.length} Âyet',
-                          style: const TextStyle(color: Color(0xFFF3E5AB), fontSize: 12),
-                        ),
-                        Text(
-                          'سُورَةُ ${sure.arapca}',
-                          style: const TextStyle(
-                            fontFamily: 'Amiri',
-                            color: Color(0xFFF3E5AB),
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        InkWell(
-                          onTap: () => _ayracKaydetBildir(_vurgulananAyetNo ?? 1),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.bookmark_add_rounded, color: Color(0xFFF3E5AB), size: 16),
-                              SizedBox(width: 4),
-                              Text(
-                                'Ayraç Koy',
-                                style: TextStyle(
-                                  color: Color(0xFFF3E5AB),
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: mushafKagit,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: tezhipAltin, width: 3),
+                ),
+                child: Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: tezhipZumrut, width: 1.5),
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  const SizedBox(height: 16),
-                  if (sure.no != 1 && sure.no != 9) ...[
-                    const Text(
-                      'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ',
-                      textAlign: TextAlign.center,
-                      textDirection: TextDirection.rtl,
-                      style: TextStyle(
-                        fontFamily: 'Amiri',
-                        fontSize: 28,
-                        color: tezhipZumrut,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  Directionality(
-                    textDirection: TextDirection.rtl,
-                    child: RichText(
-                      textAlign: TextAlign.justify,
-                      text: TextSpan(
-                        children: [
-                          for (final ayet in ayetler) ...[
-                            TextSpan(
-                              text: '${ayet.arapca} ',
-                              style: TextStyle(
-                                fontFamily: 'Amiri',
-                                fontSize: 28,
-                                height: 2.05,
-                                color: murekkepSiyah,
-                                backgroundColor: aktifGlobalNo == ayet.globalAyetNo
-                                    ? tezhipAltin.withValues(alpha: 0.28)
-                                    : null,
-                                fontWeight: FontWeight.w600,
-                              ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+                        decoration: BoxDecoration(
+                          color: tezhipZumrut,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: tezhipAltin, width: 2),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${sure.yer} • ${ayetler.length} Âyet',
+                              style: const TextStyle(color: Color(0xFFF3E5AB), fontSize: 12),
                             ),
-                            TextSpan(
-                              text: ' ﴿${_arapcaRakam(ayet.ayetNo)}﴾ ',
-                              style: const TextStyle(
-                                fontFamily: 'Amiri',
-                                fontSize: 22,
-                                color: tezhipAltin,
+                            Text(
+                              'سُورَةُ ${sure.arapca}',
+                              style: TextStyle(
+                                fontFamily: bilgisayarHattiMi ? 'Scheherazade New' : 'Amiri',
+                                color: const Color(0xFFF3E5AB),
+                                fontSize: 26,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
+                            InkWell(
+                              onTap: () => _ayracKaydetBildir(_vurgulananAyetNo ?? 1),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.bookmark_add_rounded, color: Color(0xFFF3E5AB), size: 16),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Ayraç Koy',
+                                    style: TextStyle(
+                                      color: Color(0xFFF3E5AB),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ],
-                        ],
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 8),
+                      Text(
+                        Ceviri.sec(
+                          dil,
+                          tr: 'İpucu: Kaldığınız yeri kaydetmek için ayet sonundaki yuvarlak durak numarasına dokunun.',
+                          en: 'Tip: Tap the circular verse number at the end of any verse to save your place.',
+                          de: 'Tipp: Tippen Sie auf die runde Versnummer, um Ihr Lesezeichen zu speichern.',
+                          fr: 'Astuce : Appuyez sur le numéro rond à la fin d’un verset pour enregistrer votre place.',
+                          ar: 'تلميح: اضغط على رقم الآية الدائري لحفظ موضع القراءة.',
+                        ),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: tezhipZumrut.withValues(alpha: 0.78),
+                          fontSize: 11,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (sure.no != 1 && sure.no != 9) ...[
+                        Text(
+                          'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ',
+                          textAlign: TextAlign.center,
+                          textDirection: TextDirection.rtl,
+                          style: _kuranArapcaStili(
+                            bilgisayarHattiMi: bilgisayarHattiMi,
+                            renk: tezhipZumrut,
+                            mushafMi: true,
+                          ).copyWith(fontSize: 28, height: 1.6, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      Directionality(
+                        textDirection: TextDirection.rtl,
+                        child: RichText(
+                          textAlign: TextAlign.justify,
+                          text: TextSpan(
+                            children: [
+                              for (final ayet in ayetler) ...[
+                                TextSpan(
+                                  text: '${ayet.arapca} ',
+                                  style: _kuranArapcaStili(
+                                    bilgisayarHattiMi: bilgisayarHattiMi,
+                                    renk: murekkepSiyah,
+                                    mushafMi: true,
+                                    arkaPlan: aktifGlobalNo == ayet.globalAyetNo
+                                        ? tezhipAltin.withValues(alpha: 0.28)
+                                        : (kayitliAyrac.sureNo == sure.no &&
+                                                kayitliAyrac.ayetNo == ayet.ayetNo
+                                            ? tezhipZumrut.withValues(alpha: 0.10)
+                                            : null),
+                                  ),
+                                ),
+                                WidgetSpan(
+                                  alignment: PlaceholderAlignment.middle,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    child: Tooltip(
+                                      message: Ceviri.sec(
+                                        dil,
+                                        tr: '${ayet.ayetNo}. Ayeti kaldığım yer olarak kaydet',
+                                        en: 'Save Verse ${ayet.ayetNo} as bookmark',
+                                        de: 'Vers ${ayet.ayetNo} als Lesezeichen speichern',
+                                        fr: 'Enregistrer le verset ${ayet.ayetNo}',
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: () => _ayracKaydetBildir(ayet.ayetNo),
+                                        child: AnimatedContainer(
+                                          duration: const Duration(milliseconds: 220),
+                                          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: kayitliAyrac.sureNo == sure.no &&
+                                                    kayitliAyrac.ayetNo == ayet.ayetNo
+                                                ? tezhipZumrut
+                                                : tezhipAltin.withValues(alpha: 0.16),
+                                            border: Border.all(
+                                              color: kayitliAyrac.sureNo == sure.no &&
+                                                      kayitliAyrac.ayetNo == ayet.ayetNo
+                                                  ? tezhipAltin
+                                                  : tezhipAltin.withValues(alpha: 0.85),
+                                              width: kayitliAyrac.sureNo == sure.no &&
+                                                      kayitliAyrac.ayetNo == ayet.ayetNo
+                                                  ? 2.0
+                                                  : 1.3,
+                                            ),
+                                          ),
+                                          child: Center(
+                                            child: Text(
+                                              _arapcaRakam(ayet.ayetNo),
+                                              style: TextStyle(
+                                                fontFamily: bilgisayarHattiMi
+                                                    ? 'Scheherazade New'
+                                                    : 'Amiri',
+                                                fontSize: 15,
+                                                height: 1.15,
+                                                fontWeight: FontWeight.bold,
+                                                color: kayitliAyrac.sureNo == sure.no &&
+                                                        kayitliAyrac.ayetNo == ayet.ayetNo
+                                                    ? const Color(0xFFF3E5AB)
+                                                    : tezhipZumrut,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      const Divider(color: tezhipAltin),
+                      Text(
+                        '${Ceviri.m(dil, 'mushaf_footer')} • T.C. Diyanet İşleri Başkanlığı (${sure.adTr} Suresi, 1-${ayetler.length})',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: tezhipZumrut,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 18),
-                  const Divider(color: tezhipAltin),
-                  Text(
-                    '${Ceviri.m(dil, 'mushaf_footer')} • T.C. Diyanet İşleri Başkanlığı (${sure.adTr} Suresi, 1-${ayetler.length})',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: tezhipZumrut,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
@@ -6778,8 +7143,9 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
     SureMeta sure,
     List<CanliAyetModel> ayetler,
     IslamiTema tema,
-    String dil,
-  ) {
+    String dil, {
+    required bool bilgisayarHattiMi,
+  }) {
     return ValueListenableBuilder<bool>(
       valueListenable: KuranSesOynaticiServisi.caliyorMu,
       builder: (context, caliyor, _) {
@@ -6804,6 +7170,7 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
                         _vurgulananAyetNo == ayet.ayetNo;
 
                     return AnimatedContainer(
+                      key: _ayetKartAnahtarlari.putIfAbsent(ayet.ayetNo, () => GlobalKey()),
                       duration: const Duration(milliseconds: 280),
                       margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(18),
@@ -6846,18 +7213,41 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
                                   ),
                                 ),
                               ),
-                              // Tekil Ayeti Dinle Butonu
+                              // Bu Ayetten İtibaren Dinle / Duraklat Butonu
                               IconButton(
                                 visualDensity: VisualDensity.compact,
                                 tooltip: dil == 'EN'
-                                    ? 'Listen to Verse'
+                                    ? 'Listen from this Verse'
                                     : dil == 'AR'
-                                        ? 'استمع للآية'
-                                        : 'Ayeti Dinle (Mişari el-Afasi)',
+                                        ? 'استمع من هذه الآية'
+                                        : 'Bu Ayetten Dinle',
                                 onPressed: () {
-                                  KuranSesOynaticiServisi.tekAyetOynatDuraklat(
-                                    globalAyetNo: ayet.globalAyetNo,
-                                  );
+                                  if (buAyetOkunuyor && caliyor) {
+                                    KuranSesOynaticiServisi.tekAyetOynatDuraklat(
+                                      globalAyetNo: ayet.globalAyetNo,
+                                    );
+                                  } else {
+                                    KuranAyracServisi.ayracKaydet(
+                                      sureNo: sure.no,
+                                      ayetNo: ayet.ayetNo,
+                                      mushafModuMu: _mushafGorunumu,
+                                    );
+                                    KuranSesOynaticiServisi.sureSiraylaOynatBaslat(
+                                      ayetler: ayetler,
+                                      baslangicIndex: i,
+                                      onAyetDegisti: (yeniAyetNo) {
+                                        KuranAyracServisi.ayracKaydet(
+                                          sureNo: sure.no,
+                                          ayetNo: yeniAyetNo,
+                                          mushafModuMu: _mushafGorunumu,
+                                        );
+                                        if (mounted) {
+                                          setState(() => _vurgulananAyetNo = yeniAyetNo);
+                                          _ayeteKaydir(yeniAyetNo, ayetler.length);
+                                        }
+                                      },
+                                    );
+                                  }
                                 },
                                 icon: Icon(
                                   buAyetOkunuyor && caliyor
@@ -6885,12 +7275,45 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
                                 ),
                               ),
                               const SizedBox(width: 4),
-                              Text(
-                                '﴿${_arapcaRakam(ayet.ayetNo)}﴾',
-                                style: TextStyle(
-                                  fontFamily: 'Amiri',
-                                  fontSize: 20,
-                                  color: tema.vurguAltin,
+                              // Dokunulabilir Yuvarlak Ayet Durak İşareti (Kaldığın Yer)
+                              Tooltip(
+                                message: Ceviri.sec(
+                                  dil,
+                                  tr: 'Dokunarak ${ayet.ayetNo}. ayeti kaldığın yer olarak kaydet',
+                                  en: 'Tap to save Verse ${ayet.ayetNo} as your place',
+                                ),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(20),
+                                  onTap: () => _ayracKaydetBildir(ayet.ayetNo),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
+                                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: buAyetAyracli
+                                          ? tema.vurguAltin
+                                          : tema.vurguAltin.withValues(alpha: 0.14),
+                                      border: Border.all(
+                                        color: tema.vurguAltin,
+                                        width: buAyetAyracli ? 1.8 : 1.1,
+                                      ),
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        _arapcaRakam(ayet.ayetNo),
+                                        style: TextStyle(
+                                          fontFamily: bilgisayarHattiMi
+                                              ? 'Scheherazade New'
+                                              : 'Amiri',
+                                          fontSize: 15,
+                                          height: 1.15,
+                                          fontWeight: FontWeight.bold,
+                                          color: buAyetAyracli ? tema.arkaPlan : tema.vurguAltin,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
@@ -6907,26 +7330,66 @@ class _SureDetayOkumaEkraniState extends State<SureDetayOkumaEkrani> {
                                 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ',
                                 textAlign: TextAlign.center,
                                 textDirection: TextDirection.rtl,
-                                style: TextStyle(
-                                  fontFamily: 'Amiri',
-                                  fontSize: 24,
-                                  color: tema.vurguAltin,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                                style: _kuranArapcaStili(
+                                  bilgisayarHattiMi: bilgisayarHattiMi,
+                                  renk: tema.vurguAltin,
+                                  mushafMi: false,
+                                ).copyWith(fontSize: 24, height: 1.6),
                               ),
                             ),
                           ],
                           const SizedBox(height: 12),
-                          Text(
-                            ayet.arapca,
-                            textAlign: TextAlign.right,
+                          Directionality(
                             textDirection: TextDirection.rtl,
-                            style: TextStyle(
-                              fontFamily: 'Amiri',
-                              fontSize: 27,
-                              height: 1.8,
-                              color: tema.yumusakAltin,
-                              fontWeight: FontWeight.bold,
+                            child: RichText(
+                              textAlign: TextAlign.right,
+                              text: TextSpan(
+                                children: [
+                                  TextSpan(
+                                    text: '${ayet.arapca} ',
+                                    style: _kuranArapcaStili(
+                                      bilgisayarHattiMi: bilgisayarHattiMi,
+                                      renk: tema.yumusakAltin,
+                                      mushafMi: false,
+                                    ),
+                                  ),
+                                  WidgetSpan(
+                                    alignment: PlaceholderAlignment.middle,
+                                    child: GestureDetector(
+                                      onTap: () => _ayracKaydetBildir(ayet.ayetNo),
+                                      child: Container(
+                                        margin: const EdgeInsets.only(right: 4),
+                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: buAyetAyracli
+                                              ? tema.vurguAltin
+                                              : tema.vurguAltin.withValues(alpha: 0.14),
+                                          border: Border.all(
+                                            color: tema.vurguAltin,
+                                            width: buAyetAyracli ? 1.8 : 1.1,
+                                          ),
+                                        ),
+                                        child: Center(
+                                          child: Text(
+                                            _arapcaRakam(ayet.ayetNo),
+                                            style: TextStyle(
+                                              fontFamily: bilgisayarHattiMi
+                                                  ? 'Scheherazade New'
+                                                  : 'Amiri',
+                                              fontSize: 14,
+                                              height: 1.1,
+                                              fontWeight: FontWeight.bold,
+                                              color: buAyetAyracli ? tema.arkaPlan : tema.vurguAltin,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                           const SizedBox(height: 10),

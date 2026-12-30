@@ -53,7 +53,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private val ekranVeSaatAlicisi = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val ctx = context ?: applicationContext ?: return
-            VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(ctx)
+            VaktiBeraatWidgetHelper.tumWidgetlariAsenkronGuncelle(ctx)
         }
     }
     private var aliciKayitli = false
@@ -80,7 +80,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
-        VaktiBeraatWidgetHelper.tumWidgetlariGuncelle(applicationContext)
+        VaktiBeraatWidgetHelper.tumWidgetlariAsenkronGuncelle(applicationContext)
     }
 
     override fun onDestroy() {

@@ -11,6 +11,9 @@ import android.os.Build
 import es.antonborri.home_widget.HomeWidgetPlugin
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 data class GunlukMetin(
@@ -71,6 +74,12 @@ object VaktiBeraatWidgetHelper {
     private const val REQ_PRAYER_TRANSITION = 8001
     private const val REQ_MIDNIGHT_REFRESH = 8002
     private const val REQ_HEARTBEAT = 8003
+    private const val MIN_GUNCELLEME_ARALIGI_MS = 2_500L
+    private const val MIN_PLANLAMA_ARALIGI_MS = 15_000L
+
+    private val arkaPlanExecutor = Executors.newSingleThreadExecutor()
+    private val sonGuncellemeMs = AtomicLong(0L)
+    private val sonPlanlamaMs = AtomicLong(0L)
 
     private val emojiler = listOf("✨", "☪️", "☪", "⏳", "📿", "🕌", "🔊")
 
@@ -295,14 +304,14 @@ object VaktiBeraatWidgetHelper {
         val saat = toplamSn / 3600L
         val dk = (toplamSn % 3600L) / 60L
         val sn = toplamSn % 60L
-        return String.format("%02d:%02d:%02d", saat, dk, sn)
+        return String.format(Locale.ROOT, "%02d:%02d:%02d", saat, dk, sn)
     }
 
     private fun isoTarihFormatla(cal: Calendar): String {
         val yil = cal.get(Calendar.YEAR)
         val ay = cal.get(Calendar.MONTH) + 1
         val gun = cal.get(Calendar.DAY_OF_MONTH)
-        return String.format("%04d-%02d-%02d", yil, ay, gun)
+        return String.format(Locale.ROOT, "%04d-%02d-%02d", yil, ay, gun)
     }
 
     /**
@@ -563,29 +572,42 @@ object VaktiBeraatWidgetHelper {
      * 2. Gece 00:01:00 gün/takvim/ayet/hadis yenilemesi (AlarmManager + WorkManager)
      * 3. 15 dakikalık kalıcı WorkManager + RTC_WAKEUP anti-drift yenilemesi
      */
-    fun zamanlayicilariPlanla(context: Context, hedefVakitMs: Long) {
-        kurWakeupAlarm(
-            context = context,
-            actionName = ACTION_WIDGET_PRAYER_TRANSITION,
-            triggerAtMs = hedefVakitMs + 1000L,
-            requestCode = REQ_PRAYER_TRANSITION,
-            exact = true
-        )
-        kurWakeupAlarm(
-            context = context,
-            actionName = ACTION_WIDGET_MIDNIGHT_REFRESH,
-            triggerAtMs = geceYarisiMs(),
-            requestCode = REQ_MIDNIGHT_REFRESH,
-            exact = true
-        )
-        kurWakeupAlarm(
-            context = context,
-            actionName = ACTION_WIDGET_HEARTBEAT,
-            triggerAtMs = System.currentTimeMillis() + 15L * 60L * 1000L,
-            requestCode = REQ_HEARTBEAT,
-            exact = false
-        )
-        VaktiBeraatWidgetWorker.planla(context, hedefVakitMs)
+    fun zamanlayicilariPlanla(context: Context, hedefVakitMs: Long, zorla: Boolean = false) {
+        val simdi = System.currentTimeMillis()
+        val onceki = sonPlanlamaMs.get()
+        if (!zorla && (simdi - onceki) < MIN_PLANLAMA_ARALIGI_MS) {
+            return
+        }
+        sonPlanlamaMs.set(simdi)
+
+        val appCtx = context.applicationContext ?: context
+        arkaPlanExecutor.execute {
+            try {
+                kurWakeupAlarm(
+                    context = appCtx,
+                    actionName = ACTION_WIDGET_PRAYER_TRANSITION,
+                    triggerAtMs = hedefVakitMs + 1000L,
+                    requestCode = REQ_PRAYER_TRANSITION,
+                    exact = true
+                )
+                kurWakeupAlarm(
+                    context = appCtx,
+                    actionName = ACTION_WIDGET_MIDNIGHT_REFRESH,
+                    triggerAtMs = geceYarisiMs(),
+                    requestCode = REQ_MIDNIGHT_REFRESH,
+                    exact = true
+                )
+                kurWakeupAlarm(
+                    context = appCtx,
+                    actionName = ACTION_WIDGET_HEARTBEAT,
+                    triggerAtMs = System.currentTimeMillis() + 15L * 60L * 1000L,
+                    requestCode = REQ_HEARTBEAT,
+                    exact = false
+                )
+                VaktiBeraatWidgetWorker.planla(appCtx, hedefVakitMs)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // Ayet / Hadis widget provider'ları ile geriye dönük uyumluluk
@@ -632,7 +654,22 @@ object VaktiBeraatWidgetHelper {
         }
     }
 
-    fun tumWidgetlariGuncelle(context: Context) {
+    /** MainActivity / BroadcastReceiver gibi ana iş parçacığı çağrılarını bloklamadan arka planda günceller */
+    fun tumWidgetlariAsenkronGuncelle(context: Context, zorla: Boolean = false) {
+        val appCtx = context.applicationContext ?: context
+        arkaPlanExecutor.execute {
+            tumWidgetlariGuncelle(appCtx, zorla = zorla)
+        }
+    }
+
+    fun tumWidgetlariGuncelle(context: Context, zorla: Boolean = false) {
+        val simdi = System.currentTimeMillis()
+        val onceki = sonGuncellemeMs.get()
+        if (!zorla && (simdi - onceki) < MIN_GUNCELLEME_ARALIGI_MS) {
+            return
+        }
+        sonGuncellemeMs.set(simdi)
+
         try {
             val mgr = AppWidgetManager.getInstance(context)
             val prefs = HomeWidgetPlugin.getData(context)
@@ -655,8 +692,8 @@ object VaktiBeraatWidgetHelper {
             }
 
             val siradaki = hesaplaSiradakiVakit(prefs)
-            zamanlayicilariPlanla(context, siradaki.hedefEpochMs)
-        } catch (_: Exception) {
+            zamanlayicilariPlanla(context, siradaki.hedefEpochMs, zorla = zorla)
+        } catch (_: Throwable) {
         }
     }
 

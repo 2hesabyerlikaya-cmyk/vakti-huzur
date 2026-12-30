@@ -429,6 +429,33 @@ class KuranAyracServisi {
   }
 }
 
+/// Kur'an-ı Kerim Hat Tercihi Servisi: Klasik Hat (Amiri) / Bilgisayar Hattı (Kolay Arapça - Scheherazade New)
+class KuranHatTercihiServisi {
+  static const String _storageKey = 'vakti_beraat_kuran_hat_tipi_v1';
+
+  static final ValueNotifier<bool> bilgisayarHattiNotifier =
+      ValueNotifier<bool>(_yukle());
+
+  static bool _yukle() {
+    try {
+      final raw = web.window.localStorage.getItem(_storageKey);
+      return raw == 'bilgisayar';
+    } catch (_) {}
+    return false;
+  }
+
+  static void hatTipiniKaydet(bool bilgisayarHattiMi) {
+    if (bilgisayarHattiNotifier.value == bilgisayarHattiMi) return;
+    bilgisayarHattiNotifier.value = bilgisayarHattiMi;
+    try {
+      web.window.localStorage.setItem(
+        _storageKey,
+        bilgisayarHattiMi ? 'bilgisayar' : 'klasik',
+      );
+    } catch (_) {}
+  }
+}
+
 // ============================================================================
 // 3. GÜNLÜK 5 VAKİT NAMAZ TAKİP ÇİZELGESİ SERVİSİ VE KARTI
 // ============================================================================
@@ -1584,6 +1611,8 @@ class BildirimAyarlariServisi {
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _baslatildi = false;
   static bool _tzHazir = false;
+  static Future<bool>? _aktifBaslatmaIslem;
+  static Future<void>? _aktifZamanlamaIslem;
   static final ValueNotifier<bool> izinDurumuNotifier = ValueNotifier<bool>(false);
 
   static final ValueNotifier<BildirimAyarlariModel> ayarlarNotifier =
@@ -1607,16 +1636,66 @@ class BildirimAyarlariServisi {
     _tzHazir = true;
     try {
       tz_data.initializeTimeZones();
-      final offsetHours = DateTime.now().timeZoneOffset.inHours;
-      if (offsetHours == 3) {
-        tz.setLocalLocation(tz.getLocation('Europe/Istanbul'));
-      } else {
-        for (final loc in tz.timeZoneDatabase.locations.values) {
-          if (loc.currentTimeZone.offset.inMilliseconds ==
-              DateTime.now().timeZoneOffset.inMilliseconds) {
-            tz.setLocalLocation(loc);
-            break;
-          }
+      final now = DateTime.now();
+      final offsetMs = now.timeZoneOffset.inMilliseconds;
+      final offsetHours = now.timeZoneOffset.inHours;
+      final tzName = now.timeZoneName.trim();
+      final tzUpper = tzName.toUpperCase();
+      String countryCode = '';
+      try {
+        countryCode = (WidgetsBinding.instance.platformDispatcher.locale.countryCode ?? '').toUpperCase();
+      } catch (_) {}
+
+      // 1. Cihaz doğrudan geçerli bir IANA zaman dilimi adı dönüyorsa onu kullan
+      if (tz.timeZoneDatabase.locations.containsKey(tzName)) {
+        tz.setLocalLocation(tz.getLocation(tzName));
+        return;
+      }
+
+      // 2. Ülke kodu / CET-CEST-MEZ-MESZ / Suudi Arabistan / Türkiye akıllı eşleştirme
+      String? adayIana;
+      if (countryCode == 'DE' || tzUpper == 'MEZ' || tzUpper == 'MESZ') {
+        adayIana = 'Europe/Berlin';
+      } else if (countryCode == 'FR') {
+        adayIana = 'Europe/Paris';
+      } else if (countryCode == 'AT') {
+        adayIana = 'Europe/Vienna';
+      } else if (countryCode == 'NL') {
+        adayIana = 'Europe/Amsterdam';
+      } else if (countryCode == 'BE') {
+        adayIana = 'Europe/Brussels';
+      } else if (countryCode == 'SA') {
+        adayIana = 'Asia/Riyadh';
+      } else if (countryCode == 'TR' || tzUpper == 'TRT') {
+        adayIana = 'Europe/Istanbul';
+      } else if (tzUpper == 'CET' || tzUpper == 'CEST') {
+        adayIana = 'Europe/Berlin';
+      } else if (offsetHours == 3) {
+        adayIana = 'Europe/Istanbul';
+      } else if (offsetHours == 1 || offsetHours == 2) {
+        adayIana = 'Europe/Berlin';
+      }
+
+      if (adayIana != null && tz.timeZoneDatabase.locations.containsKey(adayIana)) {
+        final loc = tz.getLocation(adayIana);
+        if (loc.currentTimeZone.offset.inMilliseconds == offsetMs) {
+          tz.setLocalLocation(loc);
+          return;
+        }
+      }
+
+      // 3. Yedek: Önce Avrupa / Asya bölgelerinde ofset eşleşmesi ara
+      for (final entry in tz.timeZoneDatabase.locations.entries) {
+        if ((entry.key.startsWith('Europe/') || entry.key.startsWith('Asia/')) &&
+            entry.value.currentTimeZone.offset.inMilliseconds == offsetMs) {
+          tz.setLocalLocation(entry.value);
+          return;
+        }
+      }
+      for (final loc in tz.timeZoneDatabase.locations.values) {
+        if (loc.currentTimeZone.offset.inMilliseconds == offsetMs) {
+          tz.setLocalLocation(loc);
+          return;
         }
       }
     } catch (_) {}
@@ -1746,6 +1825,21 @@ class BildirimAyarlariServisi {
 
   static Future<bool> baslatVeIzinIste({bool alarmIzniDeIste = false}) async {
     if (kIsWeb) return true;
+    if (_aktifBaslatmaIslem != null) {
+      return _aktifBaslatmaIslem!;
+    }
+    final islem = _baslatVeIzinIsteIc(alarmIzniDeIste: alarmIzniDeIste);
+    _aktifBaslatmaIslem = islem;
+    try {
+      return await islem;
+    } finally {
+      if (identical(_aktifBaslatmaIslem, islem)) {
+        _aktifBaslatmaIslem = null;
+      }
+    }
+  }
+
+  static Future<bool> _baslatVeIzinIsteIc({bool alarmIzniDeIste = false}) async {
     try {
       _timezoneHazirla();
 
@@ -1872,6 +1966,26 @@ class BildirimAyarlariServisi {
     String dil = 'TR',
   }) async {
     if (kIsWeb) return;
+    if (_aktifZamanlamaIslem != null) {
+      try {
+        await _aktifZamanlamaIslem;
+      } catch (_) {}
+    }
+    final islem = _gunlukBildirimleriZamanlaIc(vakitModel: vakitModel, dil: dil);
+    _aktifZamanlamaIslem = islem;
+    try {
+      await islem;
+    } finally {
+      if (identical(_aktifZamanlamaIslem, islem)) {
+        _aktifZamanlamaIslem = null;
+      }
+    }
+  }
+
+  static Future<void> _gunlukBildirimleriZamanlaIc({
+    CanliNamazVakitleriModel? vakitModel,
+    String dil = 'TR',
+  }) async {
     try {
       await baslatVeIzinIste();
       await _plugin.cancelAll();
@@ -2909,6 +3023,494 @@ class BildirimAyarlariServisi {
           },
         );
       },
+    );
+  }
+}
+
+// ============================================================================
+// 6. KİŞİSEL HATİM PLANLAYICI KARTI (604 SAYFA ANLIK HESAPLAMA)
+// ============================================================================
+
+class KisiselHatimPlanlayiciKarti extends StatefulWidget {
+  final Color arkaPlan;
+  final Color kartRengi;
+  final Color vurguAltin;
+  final Color yumusakAltin;
+  final Color yaziRengi;
+  final Color ikincilYazi;
+  final String dil;
+
+  const KisiselHatimPlanlayiciKarti({
+    super.key,
+    required this.arkaPlan,
+    required this.kartRengi,
+    required this.vurguAltin,
+    required this.yumusakAltin,
+    required this.yaziRengi,
+    required this.ikincilYazi,
+    required this.dil,
+  });
+
+  @override
+  State<KisiselHatimPlanlayiciKarti> createState() =>
+      _KisiselHatimPlanlayiciKartiState();
+}
+
+class _KisiselHatimPlanlayiciKartiState
+    extends State<KisiselHatimPlanlayiciKarti> {
+  static const int _toplamMushafSayfasi = 604;
+  static const String _storageKey = 'vakti_beraat_hatim_gunluk_sayfa_v1';
+
+  late int _gunlukSayfa;
+  late TextEditingController _sayfaCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _gunlukSayfa = _kayitliSayfayiYukle();
+    _sayfaCtrl = TextEditingController(text: '$_gunlukSayfa');
+  }
+
+  @override
+  void dispose() {
+    _sayfaCtrl.dispose();
+    super.dispose();
+  }
+
+  int _kayitliSayfayiYukle() {
+    try {
+      final raw = web.window.localStorage.getItem(_storageKey);
+      final parsed = int.tryParse(raw ?? '');
+      if (parsed != null && parsed >= 1 && parsed <= _toplamMushafSayfasi) {
+        return parsed;
+      }
+    } catch (_) {}
+    return 4;
+  }
+
+  void _gunlukSayfaGuncelle(int yeniDeger, {bool textGuncelle = true}) {
+    final temiz = yeniDeger.clamp(1, _toplamMushafSayfasi);
+    setState(() {
+      _gunlukSayfa = temiz;
+      if (textGuncelle) {
+        _sayfaCtrl.text = '$temiz';
+        _sayfaCtrl.selection = TextSelection.collapsed(offset: _sayfaCtrl.text.length);
+      }
+    });
+    try {
+      web.window.localStorage.setItem(_storageKey, '$temiz');
+    } catch (_) {}
+  }
+
+  String _tarihFormatla(DateTime tarih, String dil) {
+    const aylarTr = [
+      '',
+      'Ocak',
+      'Şubat',
+      'Mart',
+      'Nisan',
+      'Mayıs',
+      'Haziran',
+      'Temmuz',
+      'Ağustos',
+      'Eylül',
+      'Ekim',
+      'Kasım',
+      'Aralık',
+    ];
+    const gunlerTr = [
+      '',
+      'Pazartesi',
+      'Salı',
+      'Çarşamba',
+      'Perşembe',
+      'Cuma',
+      'Cumartesi',
+      'Pazar',
+    ];
+    const aylarEn = [
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    const aylarDe = [
+      '',
+      'Januar',
+      'Februar',
+      'März',
+      'April',
+      'Mai',
+      'Juni',
+      'Juli',
+      'August',
+      'September',
+      'Oktober',
+      'November',
+      'Dezember',
+    ];
+    const aylarFr = [
+      '',
+      'janvier',
+      'février',
+      'mars',
+      'avril',
+      'mai',
+      'juin',
+      'juillet',
+      'août',
+      'septembre',
+      'octobre',
+      'novembre',
+      'décembre',
+    ];
+    if (dil == 'EN') {
+      return '${aylarEn[tarih.month]} ${tarih.day}, ${tarih.year}';
+    }
+    if (dil == 'DE') {
+      return '${tarih.day}. ${aylarDe[tarih.month]} ${tarih.year}';
+    }
+    if (dil == 'FR') {
+      return '${tarih.day} ${aylarFr[tarih.month]} ${tarih.year}';
+    }
+    return '${tarih.day} ${aylarTr[tarih.month]} ${tarih.year} ${gunlerTr[tarih.weekday]}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dil = widget.dil;
+    final toplamGun = (_toplamMushafSayfasi / _gunlukSayfa).ceil();
+    final bugun = DateTime.now();
+    // Bugün okunmaya başlandığında 1. gün bugündür; (toplamGun - 1) gün sonrası bitiş günüdür.
+    final bitisTarihi = DateTime(bugun.year, bugun.month, bugun.day)
+        .add(Duration(days: toplamGun > 0 ? toplamGun - 1 : 0));
+    final bitisTarihiMetin = _tarihFormatla(bitisTarihi, dil);
+    final yaklasikAy = toplamGun / 30.0;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: widget.kartRengi,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: widget.vurguAltin.withValues(alpha: 0.45),
+          width: 1.1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: widget.vurguAltin.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  Icons.menu_book_rounded,
+                  color: widget.vurguAltin,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      Ceviri.sec(
+                        dil,
+                        tr: 'Kişisel Hatim Planlayıcı',
+                        en: 'Personal Khatm Planner',
+                        de: 'Persönlicher Chatm-Planer',
+                        fr: 'Planificateur de Khatm',
+                        ar: 'مخطط ختم القرآن الشخصي',
+                      ),
+                      style: TextStyle(
+                        fontFamily: 'Lora',
+                        color: widget.yaziRengi,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15.5,
+                      ),
+                    ),
+                    Text(
+                      Ceviri.sec(
+                        dil,
+                        tr: '604 sayfalık Kur’an-ı Kerim hatmi için günlük hedef',
+                        en: 'Daily reading target for a 604-page Qur’an Khatm',
+                        de: 'Tagesziel für den 604-seitigen Koran-Abschluss',
+                        fr: 'Objectif quotidien pour un Khatm de 604 pages',
+                        ar: 'هدف القراءة اليومي لختم المصحف (٦٠٤ صفحة)',
+                      ),
+                      style: TextStyle(
+                        color: widget.ikincilYazi,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Günlük sayfa girişi + artırma/azaltma butonları
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  Ceviri.sec(
+                    dil,
+                    tr: 'Günde kaç sayfa?',
+                    en: 'Pages per day:',
+                    de: 'Seiten pro Tag:',
+                    fr: 'Pages par jour :',
+                    ar: 'عدد الصفحات يومياً:',
+                  ),
+                  style: TextStyle(
+                    color: widget.yaziRengi,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _gunlukSayfaGuncelle(_gunlukSayfa - 1),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: widget.arkaPlan.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: widget.vurguAltin.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Icon(Icons.remove_rounded, color: widget.vurguAltin, size: 18),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 68,
+                height: 36,
+                child: TextField(
+                  controller: _sayfaCtrl,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(3),
+                  ],
+                  style: TextStyle(
+                    color: widget.yaziRengi,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                    filled: true,
+                    fillColor: widget.arkaPlan.withValues(alpha: 0.55),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(
+                        color: widget.vurguAltin.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: widget.vurguAltin, width: 1.5),
+                    ),
+                  ),
+                  onChanged: (val) {
+                    final parsed = int.tryParse(val);
+                    if (parsed != null && parsed >= 1) {
+                      _gunlukSayfaGuncelle(parsed, textGuncelle: false);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _gunlukSayfaGuncelle(_gunlukSayfa + 1),
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: widget.vurguAltin,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(Icons.add_rounded, color: widget.arkaPlan, size: 18),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          // Hızlı seçim butonları
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final preset in const [2, 4, 10, 20])
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => _gunlukSayfaGuncelle(preset),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _gunlukSayfa == preset
+                          ? widget.vurguAltin
+                          : widget.arkaPlan.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: widget.vurguAltin.withValues(
+                          alpha: _gunlukSayfa == preset ? 1.0 : 0.3,
+                        ),
+                      ),
+                    ),
+                    child: Text(
+                      preset == 20
+                          ? Ceviri.sec(dil, tr: '20 sayfa (1 Cüz)', en: '20p (1 Juz)')
+                          : Ceviri.sec(dil, tr: '$preset sayfa', en: '$preset pages'),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _gunlukSayfa == preset ? widget.arkaPlan : widget.yaziRengi,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Anlık Hesaplama Sonuç Kutusu
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  widget.vurguAltin.withValues(alpha: 0.16),
+                  widget.arkaPlan.withValues(alpha: 0.45),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: widget.vurguAltin.withValues(alpha: 0.42)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        Ceviri.sec(
+                          dil,
+                          tr: 'TAHMİNİ SÜRE',
+                          en: 'ESTIMATED DURATION',
+                          de: 'GESCHÄTZTE DAUER',
+                          fr: 'DURÉE ESTIMÉE',
+                        ),
+                        style: TextStyle(
+                          color: widget.ikincilYazi,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        Ceviri.sec(
+                          dil,
+                          tr: '$toplamGun Gün',
+                          en: '$toplamGun Days',
+                          de: '$toplamGun Tage',
+                          fr: '$toplamGun Jours',
+                        ),
+                        style: TextStyle(
+                          color: widget.vurguAltin,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        Ceviri.sec(
+                          dil,
+                          tr: '≈ ${yaklasikAy.toStringAsFixed(1)} ay • 604 sayfa',
+                          en: '≈ ${yaklasikAy.toStringAsFixed(1)} mo • 604 pages',
+                        ),
+                        style: TextStyle(color: widget.ikincilYazi, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: 1,
+                  height: 44,
+                  color: widget.vurguAltin.withValues(alpha: 0.3),
+                  margin: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        Ceviri.sec(
+                          dil,
+                          tr: 'TAHMİNİ BİTİŞ TARİHİ',
+                          en: 'ESTIMATED FINISH DATE',
+                          de: 'VORAUSS. ENDTERMIN',
+                          fr: 'DATE DE FIN ESTIMÉE',
+                        ),
+                        style: TextStyle(
+                          color: widget.ikincilYazi,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        bitisTarihiMetin,
+                        style: TextStyle(
+                          fontFamily: 'Lora',
+                          color: widget.yaziRengi,
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        Ceviri.sec(
+                          dil,
+                          tr: 'Günde $_gunlukSayfa sayfa ile bugün başlarsanız',
+                          en: 'Starting today at $_gunlukSayfa pages/day',
+                        ),
+                        style: TextStyle(color: widget.ikincilYazi, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
